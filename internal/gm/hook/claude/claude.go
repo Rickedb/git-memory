@@ -28,6 +28,7 @@ var Agent = agent.Agent{
 	HookFiles: []string{".claude/settings.local.json", ".claude/settings.json"},
 	Recall:    true,
 	Context:   agent.SpecificContext,
+	Notice:    func(text string) any { return map[string]any{"systemMessage": text} }, // shown to the user, not to the model
 	Command:   command,
 	Install:   install,
 	// A rules file without `paths:` frontmatter is loaded at every session start.

@@ -39,6 +39,9 @@ func Lookup(name string) (agent.Agent, bool) {
 
 // Run is the entry point of `agent hook <agent> <event>`: it reads the event on stdin and prints what the agent should see.
 func Run(name, event string) {
+	if os.Getenv("GIT_MEMORY_UNATTENDED") != "" {
+		return // an agent git-memory started itself (to settle sync conflicts): no session page, no briefing, no sync
+	}
 	payload := readStdinJSON()
 	err := core.CatchAll(func() {
 		ag, ok := Lookup(name)

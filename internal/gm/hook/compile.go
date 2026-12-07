@@ -154,7 +154,8 @@ func compileSession(events []core.Event, agent, sid string) compiledSession {
 	}
 
 	id := strings.TrimSuffix(strings.TrimPrefix(rel, "sessions/"), ".md")
-	meta := core.NewMeta().Set("id", id).Set("kind", "session").Set("tier", "episodic").Set("agent", agent).Set("session", sid).
+	about, _, _ := strings.Cut(strings.TrimSpace(outcome), "\n")
+	meta := core.NewMeta().Set("id", id).Set("kind", "session").Set("description", core.OneLine(about, 160)).Set("agent", agent).Set("session", sid).
 		SetList("tags", tags).Set("created", core.Iso(time.UnixMilli(first.T))).Set("updated", core.Iso(time.UnixMilli(last.T)))
 	text := core.JoinLines(body)
 	return compiledSession{Rel: rel, Meta: meta, Body: text, Text: core.SerializePage(meta, text)}
@@ -200,4 +201,19 @@ func flushStale(p *core.Project, skip string) int {
 		}
 	}
 	return n
+}
+
+// CompileSpool is the session page a spool would give (its path in the sessions folder and its text), without writing
+// anything. ok is false for a session where nothing was asked.
+func CompileSpool(file string) (rel, text string, ok bool) {
+	base := strings.TrimSuffix(filepath.Base(file), ".jsonl")
+	agent, sid, _ := strings.Cut(base, "-")
+	events := readEvents(file)
+	for _, e := range events {
+		if e.Ev == "prompt" {
+			page := compileSession(events, agent, sid)
+			return page.Rel, page.Text, true
+		}
+	}
+	return "", "", false
 }

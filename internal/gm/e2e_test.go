@@ -67,6 +67,14 @@ func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{t: t, tmp: realpath(t.TempDir())}
 	e.user = e.mkdir("user")
+	// A real claude on the PATH must never be started by a test (the hooks start one for the background upkeep): this one
+	// does nothing, and writes nothing that could outlive the test's folder.
+	bin := e.mkdir("nobin")
+	script := filepath.Join(bin, "claude")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.extra = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}
 	return e
 }
 
@@ -120,9 +128,17 @@ func (e *env) sh(dir, name string, args ...string) string {
 
 func (e *env) git(dir string, args ...string) string { e.t.Helper(); return e.sh(dir, "git", args...) }
 
+// status is the project's `git status --porcelain`, without .git-memory.json: agent init writes the project's settings
+// there with their defaults, for the project to commit, and that is not what these tests look for.
 func (e *env) status(dir string) string {
 	e.t.Helper()
-	return strings.TrimSpace(e.git(dir, "status", "--porcelain"))
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(e.git(dir, "status", "--porcelain")), "\n") {
+		if strings.TrimSpace(l) != "" && l != "?? "+core.RootFile {
+			lines = append(lines, l)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // gm runs `git-memory <args>` from dir: a git command, routed to the memory repository.
@@ -232,6 +248,23 @@ func (e *env) read(p string) string {
 		e.t.Fatal(err)
 	}
 	return string(b)
+}
+
+// setBriefing writes the "briefing" settings into the project's .git-memory.json, keeping what is in it.
+func (e *env) setBriefing(dir string, always []string, maxChars int) {
+	e.t.Helper()
+	file := filepath.Join(dir, ".git-memory.json")
+	obj := map[string]any{}
+	if b, err := os.ReadFile(file); err == nil {
+		_ = json.Unmarshal(b, &obj)
+	}
+	b := map[string]any{"always": always}
+	if maxChars > 0 {
+		b["maxChars"] = maxChars
+	}
+	obj["briefing"] = b
+	out, _ := json.Marshal(obj)
+	e.write(file, string(out))
 }
 
 func (e *env) readJSON(p string) map[string]any {
@@ -616,14 +649,14 @@ func TestDoctorReportsVersionAndHealth(t *testing.T) {
 
 	e.agentInit(dir)
 	rows, out := e.doctor(dir)
-	e.match(rows["Memory repository"], `^`+regexp.QuoteMeta(e.home)+` \(branch t, 1 commit\)$`)
+	e.match(rows["Memory repository"], `^`+regexp.QuoteMeta(e.home)+` \(branch t_`+core.EmailHash("t@example.com")+`, 1 commit\)$`)
 	e.has(out, "· Remote: none: memory stays on this machine")
 	e.has(out, "✓ Uncommitted changes: none")
 	e.eq(projectPrefix(rows["Project folder"]), "", "the memories are at the repository's top by default")
 	e.eq(strings.HasPrefix(rows["Global folder"], "global"), true)
 	e.has(out, "✓ Claude Code hooks: 7 events")
 	e.has(out, "✓ Copilot hooks: 6 events")
-	e.has(out, "✓ Slash commands: Claude Code 9/9, Copilot 9/9")
+	e.has(out, "✓ Slash commands: Claude Code 12/12, Copilot 12/12")
 	e.match(out, `✓ Hook launcher: \.git/git-memory/gm`)
 	e.match(out, `✓ Binary used by hooks: .*git-memory`)
 	e.has(out, "· Agent activity: no hook events yet")
@@ -636,7 +669,7 @@ func TestDoctorReportsVersionAndHealth(t *testing.T) {
 	_, out = e.doctor(dir)
 	e.has(out, "✓ Agent activity: last hook event just now")
 	e.has(out, "1 memory and 1 session in this project, 0 global")
-	e.match(out, `✓ Memory repository: .* \(branch t, 2 commits\)`)
+	e.match(out, `✓ Memory repository: .* \(branch t_`+core.EmailHash("t@example.com")+`, 2 commits\)`)
 	e.write(filepath.Join(e.home, "scratch.md"), "# draft\n")
 	e.has(e.sh(dir, binPath, "doctor"), "! Uncommitted changes: 1 file")
 	e.write(filepath.Join(dir, ".git/git-memory/errors.log"), "2026-10-25T00:00:00Z Error: boom\n")
@@ -644,7 +677,7 @@ func TestDoctorReportsVersionAndHealth(t *testing.T) {
 
 	// a launcher that points at a binary which no longer exists is an error: exit 1, unless --report
 	l := launcher(dir)
-	e.write(l, strings.Replace(e.read(l), realpath(binPath), "/nonexistent/git-memory", 1))
+	e.write(l, strings.ReplaceAll(e.read(l), realpath(binPath), "/nonexistent/git-memory"))
 	stdout, _, code = e.gmRaw(dir, "doctor")
 	e.eq(code, 1)
 	e.has(stdout, "✗ Binary used by hooks: not found: /nonexistent/git-memory")
@@ -750,7 +783,7 @@ func TestClaudeSessionCaptureCompileRecall(t *testing.T) {
 	// next session gets a briefing and prompt-time recall
 	start := e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "s2bbbbbb", "source": "startup"})
 	e.eq(at(start, "hookSpecificOutput", "hookEventName"), "SessionStart")
-	e.has(ctxOf(start), "Recent sessions")
+	e.has(ctxOf(start), "- [session] ")
 	e.has(ctxOf(start), "Pinned the retry clock")
 	recall := e.hook(dir, "claude", "UserPromptSubmit", map[string]any{"session_id": "s2bbbbbb", "prompt": "the upload retry test is flaky again, what did we change last time?"})
 	e.has(ctxOf(recall), "Fix the flaky upload retry test")
@@ -825,53 +858,102 @@ func TestBriefingReadsTheProjectAndGlobalFoldersOnly(t *testing.T) {
 	e.commitPage(a, "global/memories/decision/pnpm.md", page("Use pnpm", "Never npm."))
 
 	bf := ctxOf(e.hook(a, "claude", "SessionStart", map[string]any{"session_id": "ba1ba1ba1"}))
-	e.has(bf, "- Strict TS — Always use strict TypeScript. ("+pa+"memories/decision/strict-ts.md)")
-	e.has(bf, "- Use pnpm {global} — Never npm. (global/memories/decision/pnpm.md)")
-	e.has(bf, "git run inside it", "the briefing tells the agent what the CLI is")
+	e.has(bf, "- [decision] Strict TS ("+pa+"memories/decision/strict-ts.md)")
+	e.has(bf, "- [decision] {global} Use pnpm (global/memories/decision/pnpm.md)")
+	e.lacks(bf, "Always use strict TypeScript", "the brief lists titles, not bodies")
+	e.has(bf, "./.git/git-memory/gm show HEAD:<path>", "the briefing tells the agent how to read a page")
 	e.has(bf, "./.git/git-memory/gm grep")
 
 	again := ctxOf(e.hook(a, "claude", "SessionStart", map[string]any{"session_id": "bb1bb1bb1"}))
-	e.has(again, "Use pnpm {global}", "global is read with the project's own")
+	e.has(again, "{global} Use pnpm", "global is read with the project's own")
 
 	// moving a page between the folders is a plain git mv
 	e.gm(a, "mv", pa+"memories/decision/strict-ts.md", "global/memories/decision/strict-ts.md")
 	e.gm(a, "commit", "-q", "-m", "promote", "--", pa+"memories", "global/memories")
-	e.has(ctxOf(e.hook(a, "claude", "SessionStart", map[string]any{"session_id": "bb2bb2bb2"})), "Strict TS {global}")
+	e.has(ctxOf(e.hook(a, "claude", "SessionStart", map[string]any{"session_id": "bb2bb2bb2"})), "{global} Strict TS")
 }
 
-func TestPinnedPagesComeFirstAndSupersededOnesLeave(t *testing.T) {
+func TestRulesAreLoadedInFullTheRestIsListedAndSupersededOnesLeave(t *testing.T) {
 	e := newEnv(t)
 	e.skipOnWindows()
 	dir := e.newProject("dec")
 	proj := e.project(dir)
-	page := func(front, title, body string) string {
-		return "---\nkind: decision\n" + front + "tags: []\n---\n\n# " + title + "\n\n" + body + "\n"
+	page := func(kind, front, title, body string) string {
+		return "---\nkind: " + kind + "\n" + front + "tags: []\n---\n\n# " + title + "\n\n" + body + "\n"
 	}
-	e.commitPage(dir, proj+"core/no-secrets.md", page("tier: core\n", "No secrets", "Never commit secrets or .env files."))
-	e.commitPage(dir, proj+"memories/decision/oldest.md", page("", "Oldest decision", "The oldest decision, made first."))
+	e.commitPage(dir, proj+"memories/rule/no-secrets.md", page("rule", "", "No secrets", "Never commit secrets or .env files."))
+	e.commitPage(dir, proj+"memories/decision/oldest.md", page("decision", "", "Oldest decision", "The oldest decision, made first."))
 	for i := 1; i <= 12; i++ {
-		e.commitPage(dir, fmt.Sprintf("%smemories/decision/d%d.md", proj, i), page("", fmt.Sprintf("Decision %d", i), fmt.Sprintf("Decision number %d body.", i)))
+		e.commitPage(dir, fmt.Sprintf("%smemories/decision/d%d.md", proj, i), page("decision", "", fmt.Sprintf("Decision %d", i), fmt.Sprintf("Decision number %d body.", i)))
 	}
-	e.commitPage(dir, proj+"memories/decision/rest.md", page("", "Use REST", "Public APIs are REST."))
+	e.commitPage(dir, proj+"memories/decision/rest.md", page("decision", "", "Use REST", "Public APIs are REST."))
 
-	b := ctxOf(e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "dc1dc1dc1"}))
-	core, decisions := strings.Index(b, "## Core notes"), strings.Index(b, "## Decisions in force")
-	e.ok(core > 0 && core < decisions, "pinned notes first")
-	e.has(b, "### No secrets\nNever commit secrets or .env files.", "a pinned note must not repeat its own title")
-	e.has(b, "- Oldest decision", "old decisions stay in force")
+	// nothing is loaded in full until the project says which folders are rules
+	b := ctxOf(e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "dc0dc0dc0"}))
+	e.lacks(b, "## Rules", "no folder is listed as always")
+	e.has(b, "- [rule] No secrets", "an unlisted folder is briefed like any other")
+
+	e.setBriefing(dir, []string{"rule"}, 0)
+	b = ctxOf(e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "dc1dc1dc1"}))
+	rules, list := strings.Index(b, "## Rules, loaded in full"), strings.Index(b, "## Pages")
+	e.ok(rules > 0 && rules < list, "the rules come first")
+	e.has(b, "### No secrets\nNever commit secrets or .env files.", "a rule must not repeat its own title")
+	e.has(b, proj+"memories/rule/no-secrets.md", "the briefing names the files loaded in full")
+	e.lacks(b, "- [rule] No secrets", "a rule is not listed twice")
+	e.has(b, "- [decision] Oldest decision", "old decisions stay in force")
 	for i := 1; i <= 12; i++ {
-		e.has(b, fmt.Sprintf("- Decision %d", i))
+		e.has(b, fmt.Sprintf("- [decision] Decision %d (", i))
 	}
-	e.lacks(b, "- No secrets", "a pinned note is not listed twice")
-	e.has(b, "- Use REST")
+	e.lacks(b, "Decision number 3 body", "a page that is not a rule is listed, not loaded")
+	e.has(b, "- [decision] Use REST")
+	e.has(b, "- decision (14):", "what each kind is for, and how many pages it has")
+	e.lacks(b, "briefing was cut")
 
 	// retiring a decision is an edit of its frontmatter, committed like any other change
-	e.commitPage(dir, proj+"memories/decision/rest.md", page("status: superseded\n", "Use REST", "> Superseded: clients need flexible queries\n\nPublic APIs are REST."))
+	e.commitPage(dir, proj+"memories/decision/rest.md", page("decision", "status: superseded\n", "Use REST", "> Superseded: clients need flexible queries\n\nPublic APIs are REST."))
 	b = ctxOf(e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "dc2dc2dc2"}))
 	e.lacks(b, "Use REST", "a superseded decision must leave the briefing")
 	recall := e.hook(dir, "claude", "UserPromptSubmit", map[string]any{"session_id": "dc2dc2dc2", "prompt": "should the public api be rest or graphql for the new endpoint?"})
 	e.lacks(ctxOf(recall), "Use REST", "recall must not surface superseded pages")
 	e.has(e.gm(dir, "show", "HEAD:"+proj+"memories/decision/rest.md"), "Public APIs are REST", "but it is kept")
+}
+
+func TestABriefingThatDoesNotFitSaysSoAndNeverCutsARule(t *testing.T) {
+	e := newEnv(t)
+	e.skipOnWindows()
+	dir := e.newProject("cut")
+	proj := e.project(dir)
+	page := func(kind, title, body string) string {
+		return "---\nkind: " + kind + "\ntags: []\n---\n\n# " + title + "\n\n" + body + "\n"
+	}
+	e.commitPage(dir, proj+"memories/rule/ask-first.md", page("rule", "Ask before committing", "Never commit or push without the user's go-ahead."))
+	for i := 1; i <= 30; i++ {
+		e.commitPage(dir, fmt.Sprintf("%smemories/decision/d%d.md", proj, i), page("decision", fmt.Sprintf("Decision number %d about something", i), "Body."))
+	}
+
+	e.setBriefing(dir, []string{"rule"}, 1500)
+	b := ctxOf(e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "cu1cu1cu1"}))
+	e.has(b, "Never commit or push without the user's go-ahead.", "a rule is never cut")
+	e.has(b, "The briefing was cut at its limit of 1500 characters")
+	e.match(b, `(?m)\d+ pages are not listed \(decision \d+\)`)
+	e.has(b, "review the \"briefing\" settings in .git-memory.json", "the agent is told what to ask the user")
+	e.has(b, "/memory-refine")
+	e.has(b, "- decision (30):", "the kinds and their counts are always there")
+	e.ok(strings.Index(b, "briefing was cut") > strings.Index(b, "- [decision]"), "the warning follows the cut list")
+	e.lacks(b, "Decision number 30 about", "the list stops where it no longer fits")
+
+	// rules that alone outgrow the limit are still loaded, and the agent is told
+	e.setBriefing(dir, []string{"rule"}, 500)
+	b = ctxOf(e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "cu2cu2cu2"}))
+	e.has(b, "Never commit or push without the user's go-ahead.")
+	e.has(b, "The rules alone")
+	e.lacks(b, "## Pages", "no page list when the rules fill the briefing")
+
+	// `doctor` reports it too, and the folders that match nothing
+	e.setBriefing(dir, []string{"rule", "typo"}, 1500)
+	_, doc := e.doctor(dir)
+	e.has(doc, "Briefing")
+	e.has(doc, "typo")
 }
 
 // ---- remembering from the prompt --------------------------------------------------------------------------------
@@ -922,7 +1004,7 @@ func TestPromptTriggersAreSavedAndCommitted(t *testing.T) {
 	// the saved memories reach the next session's briefing like any other, for Copilot's prompt hook too
 	say("#remember releases are tagged with a v prefix", "copilot")
 	next := e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "tr2tr2tr2"})
-	e.has(ctxOf(next), "- use pnpm, never npm")
+	e.has(ctxOf(next), "- [decision] use pnpm, never npm")
 	e.has(ctxOf(next), "releases are tagged with a v prefix")
 }
 
@@ -968,8 +1050,8 @@ func TestHooksOnlyCommitTheirOwnFolder(t *testing.T) {
 // ---- slash commands -----------------------------------------------------------------------------------------------
 
 var (
-	commandNames = []string{"memory-remember", "memory-decide", "memory-recall", "memory-status", "memory-list", "memory-promote", "memory-refine", "memory-forget", "memory-sync"}
-	writerNames  = []string{"memory-remember", "memory-decide", "memory-promote", "memory-refine", "memory-forget", "memory-sync"}
+	commandNames = []string{"memory-remember", "memory-search", "memory-status", "memory-list", "memory-promote", "memory-refine", "memory-forget", "memory-sync", "memory-recap", "memory-kind", "memory-verify"}
+	writerNames  = []string{"memory-remember", "memory-promote", "memory-refine", "memory-forget", "memory-sync", "memory-recap", "memory-kind", "memory-verify"}
 )
 
 // relCLI is how the (committable) command files refer to the CLI.
@@ -993,7 +1075,7 @@ func TestAgentInitInstallsSlashCommands(t *testing.T) {
 	e.skipOnWindows()
 	dir := e.newRepo("cmds")
 	out := e.agentInit(dir)
-	e.has(out, "slash commands (Claude Code, Copilot, Codex, Cursor, Gemini CLI; git-excluded): /memory-remember /memory-decide /memory-recall /memory-status /memory-list /memory-promote /memory-refine /memory-forget /memory-sync")
+	e.has(out, "slash commands (Claude Code, Copilot, Codex, Cursor, Gemini CLI; git-excluded): /memory-remember /memory-search /memory-status /memory-list /memory-promote /memory-refine /memory-forget /memory-sync /memory-recap")
 	e.eq(e.status(dir), "", "commands must be git-excluded")
 
 	for _, name := range commandNames {
@@ -1019,11 +1101,19 @@ func TestAgentInitInstallsSlashCommands(t *testing.T) {
 	// so every command runs through the model, which can handle the failure.
 	for _, name := range commandNames {
 		e.lacks(e.read(filepath.Join(dir, ".claude/skills", name, "SKILL.md")), "!`", name+" must not use shell injection")
-		// and every command says what to do when the CLI is missing: offer the install, never just stop
-		e.has(e.read(filepath.Join(dir, ".claude/skills", name, "SKILL.md")), "install.sh", name+" must explain how to install")
-		e.has(e.read(filepath.Join(dir, ".github/prompts", name+".prompt.md")), "ask whether you should do it for them", name)
+		// the missing-CLI note is not repeated in every command: the launcher prints it, the instructions file carries it
+		e.lacks(e.read(filepath.Join(dir, ".claude/skills", name, "SKILL.md")), "install.sh", name+" must not repeat the install note")
 	}
-	e.lacks(e.read(filepath.Join(dir, ".claude/skills/memory-recall/SKILL.md")), "disable-model-invocation")
+	e.has(e.read(filepath.Join(dir, ".claude/rules/git-memory.md")), "ask whether you should do it for them")
+	e.has(e.read(filepath.Join(dir, ".claude/rules/git-memory.md")), "install.sh")
+	// with the binary gone the launcher itself says what to do, and fails
+	l := launcher(dir)
+	e.write(l, strings.ReplaceAll(e.read(l), realpath(binPath), "/nonexistent/git-memory"))
+	_, stderr, code := e.run(dir, l, "doctor")
+	e.eq(code, 127)
+	e.has(stderr, "install.sh")
+	e.has(stderr, "agent init")
+	e.lacks(e.read(filepath.Join(dir, ".claude/skills/memory-search/SKILL.md")), "disable-model-invocation")
 	e.ok(!e.exists(filepath.Join(dir, ".claude/skills/memory")), "must not shadow the built-in /memory")
 
 	exclude := e.read(filepath.Join(dir, ".git/info/exclude"))
@@ -1036,19 +1126,19 @@ func TestCommandsNeverOverwriteYourOwnFiles(t *testing.T) {
 	dir := e.newRepo("cmds2")
 	own := "---\nname: remember\ndescription: my own\n---\nMine.\n"
 	e.write(filepath.Join(dir, ".claude/skills/memory-remember/SKILL.md"), own)
-	e.write(filepath.Join(dir, ".github/prompts/memory-recall.prompt.md"), "my own recall prompt\n")
+	e.write(filepath.Join(dir, ".github/prompts/memory-search.prompt.md"), "my own search prompt\n")
 
 	out := e.agentInit(dir)
 	e.has(out, "note: kept your own .claude/skills/memory-remember/SKILL.md")
-	e.has(out, "note: kept your own .github/prompts/memory-recall.prompt.md")
+	e.has(out, "note: kept your own .github/prompts/memory-search.prompt.md")
 	e.eq(e.read(filepath.Join(dir, ".claude/skills/memory-remember/SKILL.md")), own)
-	e.eq(e.read(filepath.Join(dir, ".github/prompts/memory-recall.prompt.md")), "my own recall prompt\n")
-	e.has(e.read(filepath.Join(dir, ".claude/skills/memory-decide/SKILL.md")), "git-memory:generated")
+	e.eq(e.read(filepath.Join(dir, ".github/prompts/memory-search.prompt.md")), "my own search prompt\n")
+	e.has(e.read(filepath.Join(dir, ".claude/skills/memory-recap/SKILL.md")), "git-memory:generated")
 
 	// re-running init rewrites only the generated files
-	before := e.read(filepath.Join(dir, ".claude/skills/memory-decide/SKILL.md"))
+	before := e.read(filepath.Join(dir, ".claude/skills/memory-recap/SKILL.md"))
 	e.agentInit(dir)
-	e.eq(e.read(filepath.Join(dir, ".claude/skills/memory-decide/SKILL.md")), before)
+	e.eq(e.read(filepath.Join(dir, ".claude/skills/memory-recap/SKILL.md")), before)
 
 	none := e.newRepo("cmds3")
 	e.lacks(e.agentInit(none, "--no-commands"), "slash commands")
@@ -1056,7 +1146,7 @@ func TestCommandsNeverOverwriteYourOwnFiles(t *testing.T) {
 
 	onlyClaude := e.newRepo("cmds4")
 	e.agentInit(onlyClaude, "claude")
-	e.ok(e.exists(filepath.Join(onlyClaude, ".claude/skills/memory-recall/SKILL.md")) && !e.exists(filepath.Join(onlyClaude, ".github/prompts")), "agent init claude wrote Copilot files")
+	e.ok(e.exists(filepath.Join(onlyClaude, ".claude/skills/memory-search/SKILL.md")) && !e.exists(filepath.Join(onlyClaude, ".github/prompts")), "agent init claude wrote Copilot files")
 }
 
 // init writes each agent's always-loaded instructions: the memory layout and how to read it. Own files are kept.
@@ -1181,9 +1271,9 @@ func TestCommandFilesAreIdenticalOnEveryMachine(t *testing.T) {
 		}
 		e.ok(!abs.MatchString(text), rel+" holds an absolute path")
 	}
-	for _, rel := range []string{".claude/skills/memory-recall/SKILL.md", ".github/prompts/memory-recall.prompt.md"} {
+	for _, rel := range []string{".claude/skills/memory-search/SKILL.md", ".github/prompts/memory-search.prompt.md"} {
 		e.has(fa[rel], relCLI(), rel+" should use the relative launcher")
-		e.has(fa[rel], "does not exist")
+		e.lacks(fa[rel], "does not exist", rel+" leaves the missing-CLI note to the launcher and the instructions file")
 	}
 	e.eq(at(e.readJSON(filepath.Join(a, ".claude/settings.local.json")), "hooks", "Stop", 0, "hooks", 0, "command"), `"$CLAUDE_PROJECT_DIR/.git/git-memory/gm" agent hook claude Stop`)
 	copilot := at(e.readJSON(filepath.Join(a, ".github/hooks/git-memory.json")), "hooks", "agentStop", 0)
@@ -1515,7 +1605,7 @@ func TestTheMemoryRepositoryIsTheFolderYouAreInAndNothingIsSearched(t *testing.T
 	e.agentInit(proj) // wiring a project is the other way to get one
 	e.ok(e.exists(filepath.Join(proj, ".git-memory", ".git")), "agent init did not create the project's memory repository")
 	e.eq(e.status(proj), "")
-	e.eq(len(strings.TrimSpace(e.git(proj, "ls-files", "--others", "--exclude-standard"))), 0)
+	e.eq(strings.TrimSpace(e.git(proj, "ls-files", "--others", "--exclude-standard")), core.RootFile, "only the settings file is new")
 }
 
 func TestListShowsEveryMemoryGroupedByWhereItLives(t *testing.T) {
@@ -1528,7 +1618,7 @@ func TestListShowsEveryMemoryGroupedByWhereItLives(t *testing.T) {
 	e.commitPage(dir, proj+"memories/decision/use-rest.md", "---\nkind: decision\ntier: semantic\n---\n\n# Public APIs are REST\n\nBecause clients.\n")
 	e.write(filepath.Join(e.home, proj, "memories/fact/port.md"), "---\nkind: fact\n---\n\n# The API listens on 8080\n\nx\n")
 	e.commitPage(dir, proj+"memories/note/old.md", "---\nkind: note\nstatus: superseded\n---\n\n# An old note\n\nx\n")
-	e.commitPage(dir, "global/core/pnpm.md", "---\nkind: decision\ntier: core\n---\n\n# Use pnpm\n\nNever npm.\n")
+	e.commitPage(dir, "global/memories/decision/pnpm.md", "---\nkind: decision\n---\n\n# Use pnpm\n\nNever npm.\n")
 	e.write(filepath.Join(e.home, proj, "sessions/2026/11/2026-11-12-claude-ab12cd34.md"), "---\nkind: session\n---\n\n# A session\n\nx\n")
 	// and in the agents' own folders
 	e.write(filepath.Join(e.claudeMemoryOf(dir), "feedback_tailwind.md"), claudeFeedback)
@@ -1548,7 +1638,7 @@ func TestListShowsEveryMemoryGroupedByWhereItLives(t *testing.T) {
 	e.match(out, `(?m)memories/note/old\.md +— superseded$`)
 	e.lacks(out, "A session", "session pages are not memories")
 	e.has(out, ".git-memory · global · 1 memory")
-	e.match(out, `(?m)^  decision  Use pnpm +global/core/pnpm\.md +— pinned$`)
+	e.match(out, `(?m)^  decision  Use pnpm +global/memories/decision/pnpm\.md$`)
 	e.has(out, "Claude Code memory ("+e.claudeMemoryOf(dir)+") · 1 memory")
 	e.match(out, `(?m)^  decision  use-tailwind +claude:feedback_tailwind\.md +— The user prefers Tailwind over CSS modules$`)
 	e.lacks(out, "MEMORY.md", "Claude's index is not a memory")
@@ -1618,11 +1708,12 @@ func TestSessionPagesAreIgnoredByGit(t *testing.T) {
 	ignore := e.read(filepath.Join(e.home, ".gitignore"))
 	e.has(ignore, "*.tmp")
 	e.eq(strings.Count(ignore, rule), 1)
-	e.has(e.gm(dir, "log", "--format=%s"), "memory: keep session pages out of git")
+	e.has(e.gm(dir, "log", "--format=%s"), "memory: keep session pages and agent links out of git")
 	e.eq(strings.TrimSpace(e.gm(dir, "status", "--porcelain", "--", ".gitignore")), "", ".gitignore is committed with the rule")
 	e.agentInit(dir) // idempotent: nothing is added or committed twice
 	e.eq(strings.Count(e.read(filepath.Join(e.home, ".gitignore")), rule), 1)
-	e.eq(strings.Count(e.gm(dir, "log", "--format=%s"), "keep session pages out of git"), 1)
+	e.eq(strings.Count(e.gm(dir, "log", "--format=%s"), "keep session pages and agent links out of git"), 1)
+	e.eq(strings.Count(e.read(filepath.Join(e.home, ".gitignore")), "/agent/"), 1, "the agent links are ignored too")
 
 	// a session's page is written, but git does not see it
 	e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "ig1ig1ig1"})
@@ -1639,7 +1730,7 @@ func TestSessionPagesAreIgnoredByGit(t *testing.T) {
 
 	// and everything that reads sessions still finds it
 	e.has(e.gm(dir, "list", "sessions"), "ig1ig1ig")
-	e.has(ctxOf(e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "ig2ig2ig2"})), "Recent sessions")
+	e.has(ctxOf(e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "ig2ig2ig2"})), "- [session] ")
 	rows, _ := e.doctor(dir)
 	e.has(rows["Pages"], "1 session")
 
@@ -1655,8 +1746,8 @@ func TestSessionPagesAreIgnoredByGit(t *testing.T) {
 func TestAgentInitWiresTheAgentsYouName(t *testing.T) {
 	e := newEnv(t)
 	e.skipOnWindows()
-	claudeFiles := []string{".claude/settings.local.json", ".claude/skills/memory-recall/SKILL.md", ".claude/rules/git-memory.md"}
-	copilotFiles := []string{".github/hooks/git-memory.json", ".github/prompts/memory-recall.prompt.md", ".github/instructions/git-memory.instructions.md"}
+	claudeFiles := []string{".claude/settings.local.json", ".claude/skills/memory-search/SKILL.md", ".claude/rules/git-memory.md"}
+	copilotFiles := []string{".github/hooks/git-memory.json", ".github/prompts/memory-search.prompt.md", ".github/instructions/git-memory.instructions.md"}
 	has := func(dir string, files []string) bool {
 		for _, f := range files {
 			if !e.exists(filepath.Join(dir, f)) {
@@ -1687,7 +1778,7 @@ func TestAgentInitWiresTheAgentsYouName(t *testing.T) {
 	_, doc := e.doctor(dir)
 	e.has(doc, "✓ Copilot hooks: 6 events")
 	e.has(doc, "· Claude Code hooks: not set up (git-memory agent init claude)")
-	e.has(doc, "✓ Slash commands: Claude Code 0/9, Copilot 9/9")
+	e.has(doc, "✓ Slash commands: Claude Code 0/12, Copilot 12/12")
 
 	// adding the other one later keeps the first
 	e.gm(dir, "agent", "init", "claude")
@@ -1731,4 +1822,31 @@ func TestAgentInitWiresTheAgentsYouName(t *testing.T) {
 	_, errOut, code = e.gmRaw(typo, "agent", "init", "--no-copilot")
 	e.eq(code, 1)
 	e.has(errOut, "git-memory agent init claude")
+}
+
+func TestAPagesDescriptionIsWhatTheHintShows(t *testing.T) {
+	e := newEnv(t)
+	e.skipOnWindows()
+	dir := e.newProject("desc")
+	proj := e.project(dir)
+	e.commitPage(dir, proj+"memories/decision/rest.md", "---\nkind: decision\ndescription: Why public APIs are REST, and what would make us revisit it.\ntags: []\n---\n\n# Public APIs are REST\n\nBecause our clients cache by URL.\n")
+	e.commitPage(dir, proj+"memories/decision/old.md", "---\nkind: decision\ntags: []\n---\n\n# Queues are SQS\n\nThe first line of an older page stands in for a description.\n")
+
+	hint := ctxOf(e.hook(dir, "claude", "UserPromptSubmit", map[string]any{"session_id": "ds1ds1ds1", "prompt": "should the public api endpoints be rest or graphql for the new service?"}))
+	e.has(hint, "Why public APIs are REST, and what would make us revisit it.", "the hint shows what the page says it is for")
+	e.lacks(hint, "Because our clients cache by URL", "not a line picked out of the body")
+
+	_, doc := e.doctor(dir)
+	e.has(doc, "1 memory without a \"description\" in its header", "doctor counts the pages written before descriptions")
+
+	// a memory saved from a prompt, and a session's page, carry one when it adds something
+	e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "ds2ds2ds2"})
+	e.hook(dir, "claude", "UserPromptSubmit", map[string]any{"session_id": "ds2ds2ds2", "prompt": "#procedure run make migrate before the tests, because the schema check reads the live database and fails otherwise"})
+	e.hook(dir, "claude", "Stop", map[string]any{"session_id": "ds2ds2ds2", "last_assistant_message": "Migrations now run first.\n\n- Makefile"})
+	e.hook(dir, "claude", "SessionEnd", map[string]any{"session_id": "ds2ds2ds2"})
+	files := strings.Fields(e.gm(dir, "ls-files", "--", proj+"memories/procedure"))
+	e.eq(len(files), 1)
+	e.has(e.gm(dir, "show", "HEAD:"+files[0]), "description: run make migrate before the tests, because the schema check reads the live database and fails otherwise")
+	_, page := e.sessionPage("claude-ds2ds2ds")
+	e.has(page, "description: Migrations now run first.")
 }

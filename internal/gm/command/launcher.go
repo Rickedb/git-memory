@@ -13,6 +13,15 @@ import (
 
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
+// missingMessage is the launcher's shell code for when the installed binary is gone (removed, or the machine changed):
+// the one place that says so, for every hook, command and instructions file that calls the launcher.
+var missingMessage = "  cat >&2 <<'EOF'\n" +
+	"git-memory: the git-memory binary this project was set up with is missing, so this command cannot run.\n" +
+	"Do not work around it and do not touch the memory files by hand: tell the user, and ask whether to fix it.\n" +
+	"  install it:  " + installUnix + "   (Windows PowerShell: " + installWindows + ")\n" +
+	"  then, from the repository root:  git-memory agent init " + agentChoices() + "   (naming the agent to set up)\n" +
+	"EOF\n"
+
 // installLauncher writes .git/git-memory/gm. On Unix it is a tiny sh script that execs the installed binary, so upgrading
 // the binary needs no re-init and agents launched without your shell's PATH still find it. Windows has no sh, so the
 // executable itself is copied there.
@@ -30,7 +39,9 @@ func installLauncher(dest string) {
 		copyExecutable(exe, dest)
 		return
 	}
-	core.WriteFile(dest, "#!/bin/sh\nexec "+shQuote(exe)+" \"$@\"\n")
+	core.WriteFile(dest, "#!/bin/sh\n"+
+		"[ -x "+shQuote(exe)+" ] || {\n"+missingMessage+"  exit 127\n}\n"+
+		"exec "+shQuote(exe)+" \"$@\"\n")
 	core.Check(os.Chmod(dest, 0o755))
 }
 

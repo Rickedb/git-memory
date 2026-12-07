@@ -11,17 +11,18 @@ import (
 	"github.com/Rickedb/git-memory/internal/gm/core"
 )
 
-const listUsage = `usage: git-memory list [repo|claude|copilot|sessions] [YYYY[-MM[-DD]]]... [--all-scopes]
+const listUsage = `usage: git-memory list [repo|claude|copilot|sessions|kinds] [YYYY[-MM[-DD]]]... [--all-scopes]
 
 Lists every memory there is for the project you are in, grouped by where it lives:
   repo      the memory repository (.git-memory): this project's memories and the global ones
   claude    Claude Code's own memory for this project
   copilot   Copilot's own memory: this workspace's and yours
   sessions  this project's session pages (the record of each agent session), newest first
+  kinds     the kinds of memory this project has, each with what belongs in it (git-memory kind adds one)
 With a scope chosen on this checkout, only that scope is listed; --all-scopes lists every one.
 With no argument, the memories of all of them (sessions are not memories, so only when asked for).
 A date (a year, a month or a day) keeps the sessions of that period; on its own it means 'sessions'.
-Each row ends with the name 'git-memory promote' takes (a session's is its page path).`
+Each row ends with the name 'git-memory promote' takes (a session's is its page path), then the date, the agent and, for a session, its id.`
 
 // listDate is a period to filter sessions by: a year, a month or a day.
 var listDate = regexp.MustCompile(`^\d{4}(-\d{2}(-\d{2})?)?$`)
@@ -37,7 +38,7 @@ func List(flags core.Flags, pos []string) int {
 	for _, w := range pos {
 		switch {
 		case w == "all":
-		case w == "repo" || w == "claude" || w == "copilot" || w == "sessions":
+		case w == "repo" || w == "claude" || w == "copilot" || w == "sessions" || w == "kinds":
 			want[w] = true
 		case listDate.MatchString(w):
 			date, want["sessions"] = w, true
@@ -78,6 +79,16 @@ func List(flags core.Flags, pos []string) int {
 				label += " " + date
 			}
 			listGroupAs(label, p.Rel("sessions"), sessionRows(p.Dir(), p.DirRel(), date), "session", "sessions")
+			if digests := sessionRows(p.Dir(), p.DirRel(), date, core.ArchiveFolder); len(digests) > 0 {
+				listGroupAs(label+" · pruned, digests only", p.Rel(core.ArchiveFolder), digests, "digest", "digests")
+			}
+		}
+	}
+	if want["kinds"] {
+		if p == nil {
+			out("kinds: they belong to a project, so run this inside one")
+		} else {
+			listKinds(p)
 		}
 	}
 	for _, s := range agentSources(root) {
@@ -100,11 +111,8 @@ func List(flags core.Flags, pos []string) int {
 // repoRows reads the memories (not the session pages) of one folder of the memory repository, committed or not.
 func repoRows(dir, rel string) []listRow {
 	var rows []listRow
-	for _, pg := range core.ListPagesIn(dir, "", "memories", "core") {
+	for _, pg := range core.ListPagesIn(dir, "", "memories") {
 		row := listRow{kind: pg.Kind, title: pg.Title, ref: core.InRoot(rel, pg.Path)}
-		if pg.Tier == "core" {
-			row.note = "pinned"
-		}
 		if pg.Status == "superseded" {
 			row.note = "superseded"
 		}
@@ -115,9 +123,12 @@ func repoRows(dir, rel string) []listRow {
 
 // sessionRows reads the project's session pages, newest first, keeping those whose date starts with the given period.
 // A session page is named <year>-<month>-<day>-<agent>-<id>.md, so the date is in the file name.
-func sessionRows(dir, rel, date string) []listRow {
+func sessionRows(dir, rel, date string, folder ...string) []listRow {
 	var rows []listRow
-	for _, pg := range core.ListPagesIn(dir, "", "sessions") {
+	if len(folder) == 0 {
+		folder = []string{"sessions"}
+	}
+	for _, pg := range core.ListPagesIn(dir, "", folder...) {
 		base := filepath.Base(pg.Path)
 		if date != "" && !strings.HasPrefix(base, date) {
 			continue
@@ -128,6 +139,9 @@ func sessionRows(dir, rel, date string) []listRow {
 		}
 		if a := pg.Meta.Str("agent"); a != "" {
 			note += " · " + a
+		}
+		if id := pg.Meta.Str("session"); id != "" { // what `git-memory session` and the agent's own resume take
+			note += " · " + id
 		}
 		rows = append(rows, listRow{kind: "session", title: pg.Title, ref: core.InRoot(rel, pg.Path), note: note})
 	}
@@ -142,7 +156,7 @@ func agentRows(s agentSource) []listRow {
 		text, _ := core.ReadFileTry(filepath.Join(s.Dir, filepath.FromSlash(rel)))
 		pg := core.ParsePage(text, rel, "")
 		kind := strings.ToLower(pg.Meta.Str("kind"))
-		if !core.IsKind(kind) {
+		if !core.IsBuiltinKind(kind) {
 			kind = kindFromType(pg.Meta.Str("type"))
 		}
 		title := pg.Title

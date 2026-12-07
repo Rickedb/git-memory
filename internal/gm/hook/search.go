@@ -51,6 +51,8 @@ type searchHit struct {
 	Matched int
 	Terms   int
 	Snippet string
+	// Description is the page's own description ("" when it has none).
+	Description string
 }
 
 type searchOptions struct {
@@ -120,6 +122,7 @@ func search(query string, o searchOptions) []searchHit {
 		}
 		add(p.Title, 3)
 		add(strings.Join(p.Tags, " "), 3)
+		add(p.Description, 2)
 		add(p.Body, 1)
 		l := 0.0
 		for _, v := range tf {
@@ -175,7 +178,7 @@ func search(query string, o searchOptions) []searchHit {
 		score *= (1 + 0.3*math.Exp(-ageDays/30)) * boost
 		results = append(results, searchHit{
 			Ref: core.PageRef(d.page), Title: d.page.Title, Kind: d.page.Kind, Scope: d.page.Scope, Score: score,
-			Matched: matched, Terms: len(terms), Snippet: snippet(d.page.Body, terms),
+			Matched: matched, Terms: len(terms), Snippet: snippet(d.page.Body, terms), Description: d.page.Description,
 		})
 	}
 	sort.SliceStable(results, func(i, j int) bool { return results[i].Score > results[j].Score })

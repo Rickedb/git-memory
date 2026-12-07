@@ -12,16 +12,30 @@ const syncUsage = `usage: git-memory sync [--no-push] | --continue | --abort
 
 Brings your memory branch together with the team's and shares it:
   1. fetches the remote
-  2. merges the default branch (origin/main) into your branch (your git user name)
+  2. merges the default branch (origin/main) into your branch (<git name>_<email hash>)
   3. pushes your branch to the default branch (a fast-forward, since it now contains it)
 A conflict stops the merge half way: resolve the files, 'git-memory add' them, then 'git-memory sync --continue'.
   --no-push    stop after the merge
   --continue   finish a merge you resolved, then push
-  --abort      give up the merge; your branch is as it was`
+  --abort      give up the merge; your branch is as it was
+  --auto       what the hooks run when 'git-memory agent autosync' is on: silent, never asks, takes a conflict back`
 
 // Sync is `git-memory sync`. It exits 0 when the work is shared, 2 when a merge waits for its conflicts to be resolved
 // (the memory-sync skill settles them, or hands the doubtful ones to the user), 1 for anything else that went wrong.
+// --auto is the hooks' own run (see syncAuto). A sync that goes through also forgets the conflicts an automatic one stopped on.
 func Sync(flags core.Flags, pos []string) int {
+	if flags.Has("auto") {
+		return syncAuto()
+	}
+	code := syncManual(flags, pos)
+	if code == 0 && !flags.Has("abort") {
+		cwd, _ := os.Getwd()
+		_ = core.Catch(func() { core.ClearSyncState(core.Locate(cwd).Data) })
+	}
+	return code
+}
+
+func syncManual(flags core.Flags, pos []string) int {
 	if len(pos) > 0 || (flags.Has("continue") && flags.Has("abort")) {
 		core.Fail("%s", syncUsage)
 	}
@@ -66,6 +80,11 @@ func Sync(flags core.Flags, pos []string) int {
 	if st, _ := core.GitTry(mem, "status", "--porcelain", "--untracked-files=all"); st != "" {
 		core.Fail("the memory repository has uncommitted changes; commit them first (git-memory add . && git-memory commit -m \"...\"), or stash them:\n%s", st)
 	}
+	return syncFresh(mem, remote, flags.Has("no-push"))
+}
+
+// syncFresh puts the user on their branch and runs a whole sync: fetch, merge, push.
+func syncFresh(mem, remote string, noPush bool) int {
 	core.WithLock(mem, func() {
 		cur := core.CurrentBranch(mem)
 		branch := core.UserBranch(mem)
@@ -76,7 +95,7 @@ func Sync(flags core.Flags, pos []string) int {
 			out("created your branch " + b)
 		}
 	})
-	return cycle(mem, remote, true, flags.Has("no-push"))
+	return cycle(mem, remote, true, noPush)
 }
 
 // cycle is fetch, merge, push, again when someone else pushed in between. fresh says the merge has not been tried yet

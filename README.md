@@ -65,7 +65,7 @@ git-memory clone git@github.com:me/memory.git     # optional: bring an existing 
 git-memory agent init claude                      # wire this project for Claude Code (or: copilot, codex, cursor, gemini, or all; naming none is an error). Creates ./.git-memory if there is none
 ```
 
-That is the whole setup, and **it adds nothing to your project's tracked files**: the hook wiring, the slash commands and the `.git-memory` folder itself are git-excluded (`.git/info/exclude`, not your `.gitignore`).
+That is the whole setup, and **it adds one file to your project, `.git-memory.json`, with the default settings (commit it)**: the hook wiring, the slash commands and the `.git-memory` folder itself are git-excluded (`.git/info/exclude`, not your `.gitignore`).
 
 ## The memory repository
 
@@ -73,10 +73,10 @@ A plain git repository, and its location is not configurable: it is the `.git-me
 
 ```
 .git-memory/
-  sessions/2026/11/2026-11-12-claude-ab12cd34.md     one page per agent session (written by the hooks; local, kept out of git)
-  memories/<kind>/<title>.md                         decisions, procedures, facts, notes
-  core/<title>.md                                    pinned: opens every briefing
-  scopes/<scope>/{memories,core}/                    the same, for one part of the project (a module)
+  sessions/2026/11/2026-11-12-claude-ab12cd34.md     one page per agent session (written by the hooks; local and kept out of git, unless `agent sessions share`)
+  memories/<kind>/<title>.md                         decisions, procedures, facts, notes, and any kind the project added
+  kinds/<name>.md                                    a kind the project added: its description says what belongs in it
+  scopes/<scope>/memories/                           the same, for one part of the project (a module)
   global/
     memories/<kind>/<title>.md                       read in every scope, apart from the project's own
 ```
@@ -107,8 +107,8 @@ Pages are markdown with a small frontmatter, so you can browse, edit and review 
 
 ```markdown
 ---
-kind: decision        # decision | procedure | fact | note   (sessions are written by the hooks)
-tier: semantic        # core pins it into every briefing
+kind: decision        # decision | procedure | fact | note | a kind you added   (sessions are written by the hooks)
+description: Why public APIs are REST, and what would make us reconsider.   # one line: what it holds, when it matters
 tags: [api]
 created: 2026-11-12T10:00:00Z
 ---
@@ -117,6 +117,17 @@ created: 2026-11-12T10:00:00Z
 
 Because external clients cannot speak GraphQL.
 ```
+
+Every field of the header, and what sets it, is in [COMMANDS.md](COMMANDS.md) (“The header of a page”).
+
+**Kinds.** Every memory has a kind, and every kind has a description that tells the agent what belongs in it: `decision` (a choice, with the reason and what was rejected), `procedure` (how to do something here), `fact` (something true about the project) and `note` (anything else). A project can add its own with exactly a name and a description, and the hooks, the briefing and the commands pick it up:
+
+```bash
+git-memory kind preference "How the team wants things done: style, tone and tools to use or avoid."
+git-memory list kinds                             # every kind, with what belongs in it
+```
+
+The description goes into every briefing, `/memory-remember` and `/memory-recap` file under the kind whose description fits, and a prompt line that starts with `#preference …` is saved as one. The kind is `kinds/<name>.md` in the memory repository, so `git-memory sync` shares it with the team; retire one with `git-memory rm kinds/<name>.md`.
 
 Curating is git:
 
@@ -127,10 +138,10 @@ Curating is git:
 | Share a memory with all your projects | `git-memory promote rest --to global` (moves the page and commits) |
 | Narrow a global memory to one project | `git-memory demote rest` (the opposite of the line above) |
 | Bring in what Claude Code or Copilot remember | `git-memory doctor` lists them; `git-memory promote claude:<file> --to project` copies one in |
-| Retire a decision that changed | add `status: superseded` to its frontmatter and commit: it stays in git but leaves briefings and recall |
+| Retire a decision that changed | `git-memory supersede <page> --reason "..."`: it stays in git but leaves briefings and recall, and is removed after 30 days (`git-memory keep <page>` brings it back) |
 | Forget a mistake | `git-memory rm <page>` and commit; history keeps it |
 | Sync between machines | `git-memory remote add origin <url>`, then `git-memory sync` |
-| Share with a team | clone the same remote on every machine (`git-memory clone <url>`); everyone commits to a branch named after their git user name, and `git-memory sync` merges the team's work into it and pushes it to `main` (`/memory-sync` settles conflicts) |
+| Share with a team | clone the same remote on every machine (`git-memory clone <url>`); everyone commits to a branch named <git name>_<email hash>, and `git-memory sync` merges the team's work into it and pushes it to `main` (`/memory-sync` settles conflicts) |
 
 ## What the hooks do
 
@@ -140,7 +151,7 @@ Curating is git:
                     ▼
         session page  sessions/YYYY/MM/<date>-<agent>-<id>.md   a local file: the memory repository's .gitignore keeps it out of git
                     │
-   SessionStart ◄───┴── briefing: pinned notes + every decision + recent memories and sessions (≤ 6 KB)
+   SessionStart ◄───┴── briefing: the rules in full + what each kind is for + a line per page (≤ 6 KB, then it says it was cut)
    UserPromptSubmit ◄── recall: BM25 hits for this prompt          (Claude Code only, see below)
    the agent ◄───────── git-memory grep / show / list / add / commit      (both agents, via the briefing and the slash commands)
 ```
@@ -153,28 +164,32 @@ Curating is git:
   remember that we deploy on Tuesdays     → note        remember: staging is rebuilt nightly   → note
   decision: use pnpm, never npm           → decision    #decision public APIs are REST         → decision
   #fact the API listens on 8081           → fact        #procedure run make migrate first      → procedure
+  #preference keep answers short          → preference (a kind the project added; only the # form)
   ```
 
   (`remember to run the tests` is an instruction for the current task, not a memory.)
-- **Sessions stay local.** The memory repository's `.gitignore` (`/sessions/`, added by `git-memory init` and `agent init`, and restored by the hooks if it goes missing) keeps session pages out of git, so they are never committed, pushed or shared. The briefing, `git-memory list sessions` and `doctor` read them from disk. Because git does not search ignored files, `git-memory grep` does not find them: use `list sessions`. A repository that already tracks session pages keeps tracking them until you `git-memory rm -r --cached sessions`.
+- **Sessions stay local, unless you share them.** `git-memory agent sessions share` (`"shareSessions": true` in `.git-memory.json`) commits the session pages with the memories, so `git-memory sync` carries them to every machine that has the memory and `list sessions` / `session <id>` read them there; everyone who reads the remote can read them. By default the memory repository's `.gitignore` (`/sessions/`, added by `git-memory init` and `agent init`, and restored by the hooks if it goes missing) keeps session pages out of git, so they are never committed, pushed or shared. The briefing, `git-memory list sessions` and `doctor` read them from disk. Because git does not search ignored files, `git-memory grep` does not find them: use `list sessions`. A repository that already tracks session pages keeps tracking them until you `git-memory rm -r --cached sessions`.
 - **Commits are scoped.** A hook commits only its own folder, so whatever else you have staged in the memory repository stays staged.
 - **Fail-open.** A hook error is logged to the project's `.git/git-memory/errors.log` and the hook exits 0; it never blocks the agent.
 
 ## Slash commands
 
-`git-memory agent init` also installs seven commands for each agent you wire, in its own format (Claude Code and Codex skills, Copilot prompt files, Cursor commands, Gemini CLI commands), git-excluded like the hooks. They teach the agent to use git on the memory repository:
+`git-memory agent init` also installs eleven commands for each agent you wire, in its own format (Claude Code and Codex skills, Copilot prompt files, Cursor commands, Gemini CLI commands), git-excluded like the hooks. They teach the agent to use git on the memory repository:
 
 | Command | What it does |
 | --- | --- |
 | `/memory-remember <text>` | writes a page for the project (or for every project) and commits it |
-| `/memory-decide` | reviews the conversation, proposes the decisions, procedures and facts worth keeping, and saves the ones you approve |
-| `/memory-recall <topic>` | `git grep`s the memory and answers from it, citing pages by path |
+| `/memory-search <topic>` | `git grep`s the memory and answers from it, citing pages by path |
 | `/memory-status` | where the memory is, what changed recently, anything uncommitted |
+| `/memory-prune [days]` | prunes old session pages: it recaps each one first (what lasts becomes memories) and keeps a short digest in `archive/`; "no recap" skips the recap |
 | `/memory-list [scope]` | lists the memories of a scope (`claude`, `copilot`, `personal` for the global ones, `project`, or any folder of the memory repository), or the project's `sessions` (optionally of one date), and says what each one is for |
 | `/memory-promote` | promotes a memory to this project or to every project (also the agents' own memories) |
 | `/memory-refine` | rewrites one memory to be clearer, self-contained or current, keeping its meaning, and commits it after you approve the diff |
-| `/memory-forget` | retires a decision (`status: superseded`) or deletes a page |
+| `/memory-forget` | retires a decision (`git-memory supersede`) or deletes a page |
+| `/memory-verify` | checks the memories that are due against the code and the other memories, and supersedes the ones that are no longer true (the hooks also do it in the background, see "Upkeep" in [COMMANDS.md](COMMANDS.md): `git-memory agent verify off` turns that off) |
+| `/memory-recap` | reads a whole session (the current one, or one by id or file) and proposes memories from it, checking what is already stored and asking before saving |
 | `/memory-sync` | merges the team's memory into your branch, settles page conflicts (asking only when in doubt) and pushes |
+| `/memory-kind <name> <description>` | adds a kind of memory, or lists the kinds the project has |
 
 The text of every command is a markdown file in [`skills/`](skills) (one file per command, plus the notes they share), embedded in the binary: edit a file and rebuild to change a command. Commands that write are user-only (the model never invokes them on its own). The files are the same on every machine: they call the CLI as `./.git/git-memory/gm` (relative to the repository root) and contain no home directory or memory location. To share them with the team, `git add -f .claude/skills .github/prompts`: a teammate's `agent init` regenerates byte-identical files, so nothing shows up as modified. A file of yours with the same name is never overwritten.
 
@@ -191,9 +206,10 @@ git-memory init                      git init here: creates ./.git-memory
 
 git-memory doctor [--report]         the version and a health report: repository, project folder, hooks, activity, errors,
                                      and the agents' own memories it finds (Claude Code, Copilot)
-git-memory list [repo|claude|copilot|sessions] [date]…
+git-memory list [repo|claude|copilot|sessions|kinds] [date]…
                                      every memory, grouped: the memory repository, Claude Code's own, Copilot's;
                                      `sessions` lists the project's session pages, optionally of one day, month or year
+git-memory kind [<name> <description>]            add a kind of memory (a name and what belongs in it), or list the kinds
 git-memory promote <source>… --to project|global     copy or move memories into this project's folder or the global one
 git-memory demote <page>…                            the opposite: narrow a global memory to this project
 
@@ -202,7 +218,7 @@ git-memory agent hook <claude|copilot|codex|cursor|gemini> <event>  what the age
 git-memory agent version
 ```
 
-`agent`, `doctor`, `list`, `promote` and `demote` are the only words git-memory keeps for itself. Git has no such commands (a test checks them against the git on the machine running the tests), so nothing you type for git is ever intercepted, including `init`, `hook` and `version`, which are git's. There is nothing to configure: no config files and no environment variables.
+`agent`, `doctor`, `list`, `kind`, `promote`, `demote`, `sync` and `session` are the only words git-memory keeps for itself. Git has no such commands (a test checks them against the git on the machine running the tests), so nothing you type for git is ever intercepted, including `init`, `hook` and `version`, which are git's. There is nothing to configure: no config files and no environment variables.
 
 The project's `.git/git-memory/gm` is the **launcher** the hook files call. On Linux and macOS it is a two-line `sh` script that `exec`s the installed binary (so upgrading the binary needs no re-run); on Windows it is a copy of the `.exe`, so re-run `agent init` after upgrading. It is the one file with a machine-specific path, it lives under `.git`, and it is never committed.
 

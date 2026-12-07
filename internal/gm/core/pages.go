@@ -47,7 +47,7 @@ func ParsePage(text, rel, scope string) *Page {
 	}
 	p := &Page{
 		Scope: scope, Status: "active", Path: rel, Meta: meta, Body: body, Title: strings.TrimSpace(title),
-		Kind: "note", Tier: "semantic", Tags: meta.List("tags"),
+		Kind: "note", Tags: meta.List("tags"),
 	}
 	if meta.Str("status") == "superseded" {
 		p.Status = "superseded"
@@ -55,10 +55,25 @@ func ParsePage(text, rel, scope string) *Page {
 	if k := meta.Str("kind"); k != "" {
 		p.Kind = k
 	}
-	if t := meta.Str("tier"); t != "" {
-		p.Tier = t
-	}
+	p.Description = OneLine(meta.Str("description"), maxDescription)
 	return p
+}
+
+// maxDescription is how long a page's description may be: one line the agent reads next to the title.
+const maxDescription = 200
+
+// PageDescription is what a page says about itself: its description, or, for a page written before there were
+// descriptions, its first line of text.
+func PageDescription(p *Page) string {
+	if p.Description != "" {
+		return p.Description
+	}
+	for _, l := range strings.Split(WithoutTitle(p.Body), "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") && !strings.HasPrefix(l, "---") {
+			return OneLine(l, 160)
+		}
+	}
+	return ""
 }
 
 func SerializePage(meta *Meta, body string) string {
@@ -119,7 +134,7 @@ func ListPagesIn(wt, scope string, folders ...string) []*Page {
 
 // projectFolders are the folders of the project's folder that hold its pages. The memory root can also hold global/
 // (read apart) and whatever else the memory repository has, so the project's folder is never scanned as a whole.
-var projectFolders = []string{"memories", "core", "scopes", "sessions"}
+var projectFolders = []string{"memories", "scopes", "sessions"}
 
 // ListProjectOwn reads the pages of the project's own folder (not global).
 func ListProjectOwn(p *Project) []*Page { return ListPagesIn(p.Dir(), "project", projectFolders...) }

@@ -9,4 +9,4 @@ Summarize the project's memory for the user. Run `{GM} doctor --report`, `{GM} l
 - what was committed recently
 - anything uncommitted or off (the user may be mid-edit in the repository)
 
-Offer `/memory-recall <topic>` to dig into something, and `/memory-promote` or `/memory-forget` to curate.
+Offer `/memory-search <topic>` to dig into something, and `/memory-promote` or `/memory-forget` to curate.

@@ -83,7 +83,7 @@ func TestPageRoundTripKeepsOrder(t *testing.T) {
 	if !strings.HasPrefix(again, "---\nid: x\nkind: fact\ntags: [a, b]\nupdated: 2026-01-01\n---") {
 		t.Errorf("order changed:\n%s", again)
 	}
-	if got := ParsePage("no frontmatter\n", "n/a.md", "p"); got.Title != "a" || got.Kind != "note" || got.Tier != "semantic" {
+	if got := ParsePage("no frontmatter\n", "n/a.md", "p"); got.Title != "a" || got.Kind != "note" {
 		t.Errorf("defaults: %+v", got)
 	}
 }
@@ -148,5 +148,17 @@ func TestAPromptCanAskToReadBeyondTheScope(t *testing.T) {
 		if got != want {
 			t.Errorf("ScopesAsked(%q) = %q, want %q", prompt, got, want)
 		}
+	}
+}
+
+func TestAPageDescribesItself(t *testing.T) {
+	with := ParsePage("---\nkind: decision\ndescription: Why the API is REST, and when GraphQL would be reconsidered.\n---\n\n# Public APIs are REST\n\nBecause clients.\n", "memories/decision/rest.md", "p")
+	if with.Description != "Why the API is REST, and when GraphQL would be reconsidered." || PageDescription(with) != with.Description {
+		t.Fatalf("description not read: %q", with.Description)
+	}
+	// a page written before descriptions: its first line of text stands in for it
+	old := ParsePage("---\nkind: fact\n---\n\n# The API listens on 8080\n\n**Fact:** the port is fixed in `config.yml`.\n", "memories/fact/port.md", "p")
+	if old.Description != "" || PageDescription(old) != "**Fact:** the port is fixed in `config.yml`." {
+		t.Fatalf("fallback wrong: %q / %q", old.Description, PageDescription(old))
 	}
 }

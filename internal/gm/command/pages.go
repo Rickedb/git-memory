@@ -81,6 +81,7 @@ func resolveSource(p *core.Project, arg string, keep func(repoPath string) bool)
 		if rel, ok := within(p.Mem, abs); ok {
 			return promoteSource{repoPath: rel}
 		}
+		requireMarkdown(abs)
 		return promoteSource{file: abs, name: "file", rel: filepath.Base(abs)}
 	}
 	// a page of the memory repository, by its path or part of it
@@ -91,6 +92,13 @@ func resolveSource(p *core.Project, arg string, keep func(repoPath string) bool)
 		}
 	}
 	return promoteSource{repoPath: pickOne(pages, arg, "page in the memory repository")}
+}
+
+// requireMarkdown refuses what promote cannot turn into a page: the chats an agent keeps are JSON lines, not memories.
+func requireMarkdown(file string) {
+	if !strings.HasSuffix(strings.ToLower(file), ".md") {
+		core.Fail("%s is not a markdown file: only markdown memories can be promoted (a chat is read in the agent that kept it)", filepath.Base(file))
+	}
 }
 
 // needScope is the active scope's folder, or an error saying how to choose one.
@@ -116,7 +124,7 @@ func folderOf(p *core.Project, repoPath string) (string, bool) {
 	}
 	first, inside, _ := strings.Cut(rest, "/")
 	switch first {
-	case "memories", "core":
+	case "memories":
 		return p.DirRel(), true
 	case "scopes":
 		if name, _, ok := strings.Cut(inside, "/"); ok && name != "" {

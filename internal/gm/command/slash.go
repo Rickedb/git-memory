@@ -26,7 +26,7 @@ type commandDef struct {
 // Templates use {GM} for the CLI and {AGENTS} for what agent init takes; § is a backtick, for the templates that live in Go
 // raw strings (the skills folder uses real backticks).
 func render(tpl, gm string) string {
-	return strings.NewReplacer("§", "`", "{GM}", gm, "{AGENTS}", agentChoices()).Replace(tpl)
+	return strings.NewReplacer("§", "`", "{GM}", gm, "{AGENTS}", agentChoices(), "{INSTALL_UNIX}", installUnix, "{INSTALL_WINDOWS}", installWindows).Replace(tpl)
 }
 
 // agentChoices is what `agent init` takes, for the text it is named in: <claude|copilot|...|all>.
@@ -38,10 +38,20 @@ func agentChoices() string {
 	return "<" + strings.Join(append(names, allAgents), "|") + ">"
 }
 
+// The one-line installers, in the setup note and in what the launcher prints when the binary is gone.
+const (
+	installUnix    = "curl -fsSL https://github.com/Rickedb/git-memory/releases/latest/download/install.sh | sh"
+	installWindows = "irm https://github.com/Rickedb/git-memory/releases/latest/download/install.ps1 | iex"
+)
+
 // whereNote is added to every command (skills/_where.md): the path is relative, so the agent has to know what it is
-// relative to, and what to do when the CLI is not there (a fresh clone, a new machine): offer the install instead of
-// stopping or improvising.
+// relative to.
 var whereNote = sharedNote("_where.md")
+
+// setupNote (skills/_setup.md) is what to do when the CLI is not there (a fresh clone, a new machine): offer the install
+// instead of stopping or improvising. It is only in the instructions file, which a clone carries; the commands and hooks
+// exist only where `agent init` ran, and there the launcher says it itself when the binary is gone (see launcher.go).
+var setupNote = sharedNote("_setup.md")
 
 // scopeNote (skills/_scope.md) is added to the commands that write into a scope. A checkout works in one scope, or none;
 // when the user asks for another one the agent goes there for that request and puts the checkout back as it found it.
@@ -49,8 +59,8 @@ var scopeNote = sharedNote("_scope.md")
 
 // commandOrder is the order the commands are listed and written in. Each is a file of the skills folder.
 var commandOrder = []string{
-	"memory-remember", "memory-decide", "memory-recall", "memory-status",
-	"memory-list", "memory-promote", "memory-refine", "memory-forget", "memory-sync",
+	"memory-remember", "memory-search", "memory-status",
+	"memory-list", "memory-promote", "memory-refine", "memory-forget", "memory-sync", "memory-recap", "memory-prune", "memory-kind", "memory-verify",
 }
 
 // commands are the slash commands worth having in an agent chat: each one adds something the typed prompt triggers

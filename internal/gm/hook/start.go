@@ -1,6 +1,9 @@
 package hook
 
 import (
+	"os"
+	"strings"
+
 	"github.com/Rickedb/git-memory/internal/gm/core"
 	"github.com/Rickedb/git-memory/internal/gm/hook/agent"
 )
@@ -31,7 +34,50 @@ func (s *session) start() any {
 			}
 		}
 		s.p.AutoCommit()
+		purgeSuperseded(s.p)
 	})
 	purgeOld(s.p.Spool, 14)
-	return s.agent.Context(agent.Start, buildBriefing(core.ListProjectPages(s.p), s.cfg, s.p, launcherCLI()))
+	autoSyncKick(s.p)
+	verifyKick(s.p)
+	cfg := s.cfg
+	cfg.Briefing.MaxChars = s.p.Briefing.MaxChars
+	briefing, _ := buildBriefing(core.ListProjectPages(s.p), cfg, s.p, launcherCLI())
+	if notice := syncConflictNotice(s.p); notice != "" {
+		briefing = strings.TrimSpace(notice + "\n\n" + briefing)
+	}
+	if notice := upkeepNotice(s.p); notice != "" {
+		briefing = strings.TrimSpace(notice + "\n\n" + briefing)
+	}
+	return s.agent.Context(agent.Start, briefing)
+}
+
+// autoSyncKick starts `git-memory sync --auto` in the background when this checkout asked for automatic sync and none
+// was started in the last few minutes. It never waits for it and never fails the hook.
+func autoSyncKick(p *core.Project) {
+	_ = core.CatchAll(func() {
+		cfg := core.ReadAutoSync(p.Data)
+		if cfg.Mode == "off" || !core.AutoSyncDue(p.Data, cfg.Minutes) || core.RemoteName(p.Mem) == "" {
+			return
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return
+		}
+		core.AutoSyncClaim(p.Data) // before it starts: the hooks of the next minutes will not start another
+		_ = core.SpawnDetached(p.Root, nil, exe, "sync", "--auto")
+	})
+}
+
+// syncConflictNotice is the line for the briefing when the last automatic sync stopped on conflicts.
+func syncConflictNotice(p *core.Project) string {
+	st, ok := core.ReadSyncState(p.Data)
+	if !ok {
+		return ""
+	}
+	files := strings.Join(st.Files, ", ")
+	msg := "Team memory: the last automatic sync with " + st.Upstream + " stopped on conflicts in " + files + ". Nothing was lost and the branch is as it was before. "
+	if strings.HasSuffix(st.Resolver, "started") {
+		return msg + "An agent was started to settle them; if they are still listed, run /memory-sync."
+	}
+	return msg + "Run /memory-sync to settle them."
 }

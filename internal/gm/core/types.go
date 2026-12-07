@@ -19,11 +19,15 @@ type Project struct {
 	// Mem is the memory repository: <project root>/.git-memory. It is a plain git repo that the user can clone.
 	Mem string
 	// Base is the memory root folder: the folder of the memory repository that holds the project's memories (memories/,
-	// core/, scopes/, sessions/) and global/, slash-separated and relative to the repository's root: "" (the root itself)
+	// scopes/, sessions/) and global/, slash-separated and relative to the repository's root: "" (the root itself)
 	// unless the user set it (see RootFile).
 	Base string
 	// AutoCommitOn is "autoCommit" in RootFile: every change under the root folder is committed by the hooks.
 	AutoCommitOn bool
+	// ShareSessions is "shareSessions" in RootFile: the session pages are committed (and shared) with the memories.
+	ShareSessions bool
+	// Briefing is "briefing" in RootFile: which memories the briefing loads in full, and how long it may be.
+	Briefing BriefingSettings
 	// Scope is the part of the project the user works on (a module, say), chosen on this checkout only (see ScopeFile): ""
 	// reads every scope. A scope's memories live in <root>/scopes/<scope>/.
 	Scope string
@@ -46,14 +50,22 @@ func (p *Project) Spec() string {
 	return p.Base
 }
 
-// ownFolders are the folders of the project's folder that hold memories: sessions are local files, kept out of git.
-var ownFolders = []string{"memories", "core", "scopes"}
+// ownFolders are the folders of the project's folder that hold memories: sessions are local files, kept out of git
+// unless the project shares them (see sessionsFolder).
+var ownFolders = []string{"memories", "scopes", KindsFolder}
+
+// sessionsFolder is the folder of session pages, part of OwnPaths only when the project shares its sessions.
+const sessionsFolder = "sessions"
 
 // OwnPaths are the project's own memory folders that exist, as pathspecs relative to the repository root: what a commit
 // of the project's memories covers. Empty when there is nothing to commit yet.
 func (p *Project) OwnPaths() []string {
 	var out []string
-	for _, f := range ownFolders {
+	folders := ownFolders
+	if p.ShareSessions {
+		folders = append(append([]string{}, ownFolders...), sessionsFolder)
+	}
+	for _, f := range folders {
 		if Exists(filepath.Join(p.Dir(), f)) {
 			out = append(out, p.Rel(f))
 		}
@@ -81,9 +93,9 @@ func (p *Project) WriteRel() string {
 // scope chosen only that scope is read (the others are in the repository, and unread).
 func (p *Project) ReadPaths() []string {
 	if p.Scope == "" {
-		return []string{p.Rel("memories"), p.Rel("core"), p.Rel("scopes"), p.GlobalRel()}
+		return []string{p.Rel("memories"), p.Rel("scopes"), p.GlobalRel()}
 	}
-	return []string{p.Rel("memories"), p.Rel("core"), p.ScopeRel(), p.GlobalRel()}
+	return []string{p.Rel("memories"), p.ScopeRel(), p.GlobalRel()}
 }
 
 // GlobalDir holds the memories that apply to every project.
@@ -148,13 +160,10 @@ type Page struct {
 	Body  string
 	Title string
 	Kind  string
-	Tier  string
-	Tags  []string
+	// Description is "description" of the frontmatter: one line saying what the page holds and when it matters ("" when it has none).
+	Description string
+	Tags        []string
 }
-
-var kinds = []string{"decision", "procedure", "fact", "note"}
-
-func IsKind(k string) bool { return Contains(kinds, k) }
 
 // Event is one line of a session spool. Field order is the order in the file.
 type Event struct {

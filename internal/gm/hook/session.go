@@ -45,7 +45,7 @@ func handle(ag agent.Agent, rawEvent string, payload core.HookPayload) any {
 	case agent.Tool, agent.ToolFail:
 		s.tool(kind == agent.ToolFail)
 	case agent.Stop:
-		s.stop()
+		return s.stop()
 	case agent.PreCompact:
 		s.preCompact()
 	case agent.End:

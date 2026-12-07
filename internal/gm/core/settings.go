@@ -12,7 +12,7 @@ type Config struct {
 	MaxAutoPerPrompt  int // memories saved from a single prompt ("remember that …")
 }
 
-type BriefingConfig struct{ MaxChars, RecentSessions, RecentMemories, MaxDecisions int }
+type BriefingConfig struct{ MaxChars, RecentSessions int }
 
 type RecallConfig struct {
 	Enabled                         bool
@@ -27,7 +27,7 @@ type CaptureConfig struct {
 
 func DefaultConfig() Config {
 	return Config{
-		Briefing:          BriefingConfig{MaxChars: 6000, RecentSessions: 3, RecentMemories: 8, MaxDecisions: 30},
+		Briefing:          BriefingConfig{MaxChars: DefaultBriefingMaxChars, RecentSessions: 1},
 		Recall:            RecallConfig{Enabled: true, MaxChars: 2500, Limit: 4, MinPromptChars: 15},
 		Capture:           CaptureConfig{Exclude: []string{"**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/secrets/**"}, MaxPromptChars: 1500, MaxOutcomeChars: 1500},
 		DebounceCommitSec: 300,

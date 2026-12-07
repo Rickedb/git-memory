@@ -17,8 +17,10 @@ func (s *session) prompt() any {
 	}
 	s.record(core.Event{Ev: "prompt", Text: core.Clean(text, s.cfg.Capture.MaxPromptChars)})
 	saved := saveTriggers(s.p, s.cfg, s.agent.Name+":"+s.sid, text)
+	// what the upkeep did in the background since the last prompt (a check that superseded a page) is said once
+	upkeep := upkeepNotice(s.p)
 	if !s.agent.Recall {
-		return nil
+		return s.agent.Context(agent.Prompt, upkeep)
 	}
 	// what this very prompt just saved is not "related memory": the agent was only told to remember it
 	// with a scope chosen, only it is read; a prompt that asks for more ("all scopes", or another scope's name) gets more
@@ -37,13 +39,13 @@ func (s *session) prompt() any {
 		}
 		recall = fmt.Sprintf("Reading beyond the scope %q for this prompt, as asked: %s.\n%s", s.p.Scope, beyond, recall)
 	}
-	return s.agent.Context(agent.Prompt, recall)
+	return s.agent.Context(agent.Prompt, strings.TrimSpace(upkeep+"\n\n"+recall))
 }
 
 // saveTriggers stores the memories a user asked for in their prompt ("remember that …"). A failure never reaches the agent.
 func saveTriggers(p *core.Project, cfg core.Config, source, prompt string) (saved []string) {
 	if err := core.CatchAll(func() {
-		found := triggersIn(prompt)
+		found := triggersIn(prompt, kindNamesOf(p.CustomKinds()))
 		if len(found) > cfg.MaxAutoPerPrompt {
 			found = found[:cfg.MaxAutoPerPrompt]
 		}

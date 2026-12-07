@@ -46,6 +46,9 @@ type Agent struct {
 	Recall bool
 	// Context is the object a hook prints on stdout to give the agent text (the briefing, a recall); nil when there is none.
 	Context func(kind Kind, text string) any
+	// Notice is the object a Stop hook prints to show the user a line in the chat at the end of a turn; nil when the agent
+	// has no way to do that.
+	Notice func(text string) any
 	// Command is the command line of a hook entry. launcher is the project-relative path of the launcher script.
 	Command func(launcher, event string) string
 	// Install writes our hook entries into file, keeping what else is there. command builds one entry's command line.

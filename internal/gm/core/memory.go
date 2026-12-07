@@ -10,7 +10,8 @@ type RememberInput struct {
 	Kind  string
 	Title string
 	Tags  []string
-	Core  bool
+	// Description is one line saying what the page holds and when it matters; empty makes one from the text, when it adds to the title.
+	Description string
 	// Extra frontmatter, e.g. source=claude:<session> for memories saved from a prompt.
 	Extra [][2]string
 }
@@ -25,8 +26,8 @@ func (p *Project) RememberIn(folder string, in RememberInput) string {
 	if kind == "" {
 		kind = "note"
 	}
-	if !IsKind(kind) {
-		Fail("kind must be one of: %s", strings.Join(kinds, ", "))
+	if !p.IsKind(kind) {
+		Fail("kind must be one of: %s (add one with `git-memory kind <name> <description>`)", KindNames(p.Kinds()))
 	}
 	body := strings.TrimSpace(Clean(in.Text, 8000))
 	if body == "" {
@@ -39,10 +40,14 @@ func (p *Project) RememberIn(folder string, in RememberInput) string {
 		first, _, _ := strings.Cut(body, "\n")
 		heading = OneLine(first, 70)
 	}
-	dir := "memories/" + kind
-	if in.Core {
-		dir = "core"
+	desc := OneLine(in.Description, maxDescription)
+	if desc == "" {
+		first, _, _ := strings.Cut(body, "\n")
+		if line := OneLine(first, 160); line != heading {
+			desc = line
+		}
 	}
+	dir := "memories/" + kind
 	rel := dir + "/" + Slugify(heading, 60) + ".md"
 	repoPath := InRoot(folder, rel)
 	RequireMemoryRepo(p.Mem)
@@ -55,11 +60,7 @@ func (p *Project) RememberIn(folder string, in RememberInput) string {
 				created = c
 			}
 		}
-		tier := "semantic"
-		if in.Core {
-			tier = "core"
-		}
-		meta := NewMeta().Set("id", strings.TrimSuffix(rel, ".md")).Set("kind", kind).Set("tier", tier).SetList("tags", in.Tags)
+		meta := NewMeta().Set("id", strings.TrimSuffix(rel, ".md")).Set("kind", kind).Set("description", desc).SetList("tags", in.Tags)
 		for _, kv := range in.Extra {
 			meta.Set(kv[0], kv[1])
 		}

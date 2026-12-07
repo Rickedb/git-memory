@@ -27,7 +27,7 @@ func Locate(cwd string) BaseLoc {
 func OpenProject(cwd string) *Project {
 	base := Locate(cwd)
 	mem := MemoryDirFor(base.Root)
-	return &Project{BaseLoc: base, Mem: mem, Base: RootFolder(mem), AutoCommitOn: AutoCommitSetting(mem), Scope: ReadScope(base.Data)}
+	return &Project{BaseLoc: base, Mem: mem, Base: RootFolder(mem), AutoCommitOn: AutoCommitSetting(mem), ShareSessions: ShareSessionsSetting(mem), Scope: ReadScope(base.Data), Briefing: ReadBriefingSettings(mem)}
 }
 
 // ScopeFile is where this checkout remembers the scope the user works in: <git dir>/git-memory/scope. It is local, like
@@ -103,8 +103,12 @@ func rootFilePath(mem string) string { return filepath.Join(filepath.Dir(mem), R
 
 // fileConfig is what the project's RootFile says.
 type fileConfig struct {
-	Root       string `json:"root"`
-	AutoCommit bool   `json:"autoCommit"`
+	Root          string        `json:"root"`
+	AutoCommit    bool          `json:"autoCommit"`
+	ShareSessions bool          `json:"shareSessions"`
+	Verify        *verifyFile   `json:"verify"`
+	Briefing      *briefingFile `json:"briefing"`
+	Sessions      *sessionsFile `json:"sessions"`
 }
 
 // readFileConfig reads the project's RootFile: the zero value when it is not there (or the memory repository is not).
@@ -130,8 +134,30 @@ func RootFolder(mem string) string { return NormalizeRoot(readFileConfig(mem).Ro
 // root folder (not only the pages they write themselves). Off when the file or the key is not there.
 func AutoCommitSetting(mem string) bool { return readFileConfig(mem).AutoCommit }
 
+// ShareSessionsSetting is "shareSessions" in the project's RootFile: whether the session pages are committed and shared
+// through the memory repository (so a session can be read on any machine that has the memory) instead of being kept
+// out of git as a local record. Off when the file or the key is not there. Unlike the other settings it is also read
+// before the memory repository exists, because `git-memory init` writes the .gitignore from it.
+func ShareSessionsSetting(mem string) bool {
+	b, err := os.ReadFile(rootFilePath(mem))
+	if err != nil {
+		return false
+	}
+	var cfg fileConfig
+	return json.Unmarshal(b, &cfg) == nil && cfg.ShareSessions
+}
+
+// SetShareSessions writes "shareSessions" into the project's RootFile (keeping anything else in it). It does not commit:
+// the file is the project's.
+func SetShareSessions(mem string, share bool) {
+	file := rootFilePath(mem)
+	obj := ReadJSON(file)
+	obj["shareSessions"] = share
+	WriteJSON(file, obj)
+}
+
 // AutoCommit commits whatever changed under the memory root folder when the project asks for it (see AutoCommitSetting),
-// and reports whether it committed. Session pages are ignored by git, so they are never part of it. The caller holds the
+// and reports whether it committed. Session pages are ignored by git unless the project shares them (shareSessions). The caller holds the
 // memory repository's lock.
 func (p *Project) AutoCommit() bool {
 	if !p.AutoCommitOn {
@@ -162,6 +188,42 @@ func SetRootFolder(mem, folder string) {
 	cfg := ReadJSON(file)
 	cfg["root"] = root
 	WriteJSON(file, cfg)
+}
+
+// EnsureDefaultConfig writes the settings that are missing from the project's RootFile with their default values, so
+// the file shows everything that can be set. What is there is never changed, and "root" is left to SetRootFolder. It
+// reports whether it wrote the file. It does not commit: the file is the project's.
+func EnsureDefaultConfig(mem string) bool {
+	file := rootFilePath(mem)
+	obj := ReadJSON(file)
+	changed := false
+	setDefault := func(m Obj, k string, v any) {
+		if _, ok := m[k]; !ok {
+			m[k], changed = v, true
+		}
+	}
+	section := func(k string, defaults map[string]any) {
+		cur, ok := obj[k].(map[string]any)
+		if !ok {
+			if _, exists := obj[k]; exists {
+				return // not an object: the user's, left as it is
+			}
+			cur = map[string]any{}
+			obj[k], changed = cur, true
+		}
+		for dk, dv := range defaults {
+			setDefault(cur, dk, dv)
+		}
+	}
+	setDefault(obj, "autoCommit", false)
+	setDefault(obj, "shareSessions", false)
+	section("sessions", map[string]any{"keepDays": DefaultSessionKeepDays})
+	section("verify", map[string]any{"enabled": true, "keepDays": DefaultKeepDays, "everyDays": DefaultEveryDays})
+	section("briefing", map[string]any{"always": []any{}, "maxChars": DefaultBriefingMaxChars})
+	if changed {
+		WriteJSON(file, obj)
+	}
+	return changed
 }
 
 // InRoot is a path inside the memory root folder, relative to the repository's top: InRoot("docs/memory", "global") is
@@ -233,41 +295,95 @@ func InitMemoryRepo(mem string) {
 	Git(mem, "init", "-q", "-b", "main")
 }
 
-// sessionsIgnoreRule keeps the session pages out of git (relative to the root folder's own .gitignore).
-const sessionsIgnoreRule = "/sessions/"
+// sessionsIgnoreRule keeps the session pages out of git, agentIgnoreRule the links to the agents' own memory folders
+// (see command.linkAgentSources): both are local to the machine. They are relative to the root folder's own .gitignore.
+const (
+	sessionsIgnoreRule = "/sessions/"
+	agentIgnoreRule    = "/agent/"
+	archiveIgnoreRule  = "/archive/"
+)
 
-// IgnoreSessions makes the memory repository's .gitignore keep session pages out of git: they are the local record of
-// each agent session (the briefing, `list sessions` and `doctor` read them from disk), not memory to share. It adds
-// the rule and leaves the rest of the file alone. It reports whether it changed the file.
+// ignoreRules are the rules git-memory keeps in the root folder's .gitignore, each with the comment that explains it.
+// The sessions rule is left out when the project shares its sessions (see ShareSessionsSetting).
+var ignoreRules = []struct {
+	rule, why string
+	sessions  bool
+}{
+	{sessionsIgnoreRule, "# git-memory: session pages are a local record of each agent session, not shared memory\n", true},
+	{archiveIgnoreRule, "# git-memory: digests of pruned sessions follow the session pages: local unless the project shares them\n", true},
+	{agentIgnoreRule, "# git-memory: links to the agents' own memories are local to this machine\n", false},
+}
+
+// IgnoreSessions makes the memory repository's .gitignore keep session pages (unless the project shares them) and the
+// agent links out of git: they are local to the machine (the briefing, `list sessions` and `doctor` read the sessions
+// from disk). It adds the rules that are missing, takes the sessions rule out when the project shares its sessions, and
+// leaves the rest of the file alone. It reports whether it changed the file.
 func IgnoreSessions(mem string) bool {
 	dir := filepath.Join(mem, filepath.FromSlash(RootFolder(mem))) // the rule is relative to the folder its .gitignore is in
 	MkdirAll(dir)
 	file := filepath.Join(dir, ".gitignore")
 	old, _ := ReadFileTry(file)
-	for _, l := range strings.Split(old, "\n") {
-		if strings.TrimSpace(l) == sessionsIgnoreRule {
-			return false
+	share := ShareSessionsSetting(mem)
+	text := old
+	if share {
+		for _, r := range ignoreRules {
+			if r.sessions {
+				text = dropIgnoreRule(text, r.why, r.rule)
+			}
 		}
 	}
-	sep := ""
-	if old != "" {
-		sep = "\n"
-		if !strings.HasSuffix(old, "\n") {
+	have := map[string]bool{}
+	for _, l := range strings.Split(text, "\n") {
+		have[strings.TrimSpace(l)] = true
+	}
+	add := ""
+	for _, r := range ignoreRules {
+		if !have[r.rule] && !(share && r.sessions) {
+			add += r.why + r.rule + "\n"
+		}
+	}
+	if add == "" && text == old {
+		return false
+	}
+	if add != "" && strings.TrimSpace(text) != "" {
+		sep := "\n"
+		if !strings.HasSuffix(text, "\n") {
 			sep = "\n\n"
 		}
+		add = sep + add
 	}
-	WriteFile(file, old+sep+ignoreText)
+	WriteFile(file, text+add)
 	return true
 }
 
-// ignoreText is what IgnoreSessions writes into a .gitignore of its own.
-const ignoreText = "# git-memory: session pages are a local record of each agent session, not shared memory\n" + sessionsIgnoreRule + "\n"
+// dropIgnoreRule removes a rule and the comment above it from the text of a .gitignore.
+func dropIgnoreRule(text, why, rule string) string {
+	var out []string
+	for _, l := range strings.Split(text, "\n") {
+		if t := strings.TrimSpace(l); t == rule || t == strings.TrimSpace(why) {
+			continue
+		}
+		out = append(out, l)
+	}
+	return strings.Join(out, "\n")
+}
+
+// ignoreText is what IgnoreSessions writes into a .gitignore of its own, with the sessions rule or without it.
+func ignoreText(share bool) string {
+	s := ""
+	for _, r := range ignoreRules {
+		if !(share && r.sessions) {
+			s += r.why + r.rule + "\n"
+		}
+	}
+	return s
+}
 
 // dropStrayIgnore removes the .gitignore at the top of the repository when it is only ours and was never committed:
 // `git-memory init` writes it before the root folder is set, and the rule now lives in the root folder's own.
 func dropStrayIgnore(mem string) {
 	file := filepath.Join(mem, ".gitignore")
-	if text, ok := ReadFileTry(file); ok && text == ignoreText {
+	if text, ok := ReadFileTry(file); ok && (text == ignoreText(false) || text == ignoreText(true)) {
 		if _, tracked := GitTry(mem, "ls-files", "--error-unmatch", "--", ".gitignore"); !tracked {
 			_ = os.Remove(file)
 		}
@@ -284,7 +400,11 @@ func EnsureSessionsIgnored(mem string) {
 	}
 	ignore := InRoot(base, ".gitignore")
 	if _, tracked := GitTry(mem, "ls-files", "--error-unmatch", "--", ignore); changed || !tracked {
-		CommitPaths(mem, "memory: keep session pages out of git", ignore)
+		msg := "memory: keep session pages and agent links out of git"
+		if ShareSessionsSetting(mem) {
+			msg = "memory: share session pages, keep agent links out of git"
+		}
+		CommitPaths(mem, msg, ignore)
 	}
 }
 
@@ -378,5 +498,5 @@ func onlyOurIgnore(dir string) bool {
 		return false
 	}
 	text, ok := ReadFileTry(filepath.Join(dir, ".gitignore"))
-	return ok && text == ignoreText
+	return ok && (text == ignoreText(false) || text == ignoreText(true))
 }

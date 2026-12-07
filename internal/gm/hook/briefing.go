@@ -2,6 +2,8 @@ package hook
 
 import (
 	"fmt"
+	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/Rickedb/git-memory/internal/gm/core"
@@ -17,13 +19,13 @@ func scopeTag(p *core.Page) string {
 	return ""
 }
 
-func firstLine(p *core.Page) string {
-	for _, l := range strings.Split(p.Body, "\n") {
-		if strings.TrimSpace(l) != "" && !strings.HasPrefix(l, "#") {
-			return core.OneLine(l, 160)
-		}
+// kindNamesOf is the names of kinds.
+func kindNamesOf(ks []core.Kind) []string {
+	names := make([]string, len(ks))
+	for i, k := range ks {
+		names[i] = k.Name
 	}
-	return ""
+	return names
 }
 
 func filterPages(pages []*core.Page, keep func(*core.Page) bool) []*core.Page {
@@ -43,73 +45,227 @@ func firstN(pages []*core.Page, n int) []*core.Page {
 	return pages
 }
 
-// buildBriefing is the bounded context injected at session start, built from the active pages of every scope. It is
-// written as plain facts, not commands. Pinned (core) pages come first, then every decision, then recent
-// procedures/facts/notes and sessions.
-func buildBriefing(allPages []*core.Page, cfg core.Config, p *core.Project, cli string) string {
+// BriefingInfo is how a briefing came out: what the project was told and what did not fit.
+type BriefingInfo struct {
+	// MaxChars is the limit the briefing was built under.
+	MaxChars int
+	// Chars is its length, the warning included.
+	Chars int
+	// Rules are the pages loaded in full (from the "always" folders), as the memory repository spells them.
+	Rules []string
+	// RulesChars is the length of the rules' section.
+	RulesChars int
+	// Unlisted counts the pages left out of the list because it did not fit, by kind.
+	Unlisted map[string]int
+	// RulesTooBig is set when the rules alone are longer than MaxChars.
+	RulesTooBig bool
+	// NoFolder are the "always" entries that no folder of the project has.
+	NoFolder []string
+}
+
+// Cut reports whether something did not fit.
+func (i BriefingInfo) Cut() bool { return len(i.Unlisted) > 0 || i.RulesTooBig }
+
+// Briefing builds the briefing a session would start with, for the commands that report on it.
+func Briefing(p *core.Project) (string, BriefingInfo) {
+	cfg := core.DefaultConfig()
+	cfg.Briefing.MaxChars = p.Briefing.MaxChars
+	return buildBriefing(core.ListProjectPages(p), cfg, p, launcherCLI())
+}
+
+func kb(n int) string { return fmt.Sprintf("%.1f KB", float64(n)/1024) }
+
+// buildBriefing is the context injected when a session starts, built from the active pages of every scope. It is written
+// as plain facts. First the rules: the pages of the folders the project listed under "always", in full. Then what can be
+// read: each kind of memory with what it is for and how many pages it has, and a line (title and path) for every page,
+// so the agent can ask for the ones it needs. The lines are the only part that is ever cut, whole lines from the end, and
+// the agent is then told that it was cut and what to ask the user.
+func buildBriefing(allPages []*core.Page, cfg core.Config, p *core.Project, cli string) (string, BriefingInfo) {
+	info := BriefingInfo{MaxChars: cfg.Briefing.MaxChars, Unlisted: map[string]int{}}
 	pages := filterPages(allPages, core.IsActive)
 	if len(pages) == 0 {
+		return "", info
+	}
+	always := p.Briefing.Always
+	for _, e := range always {
+		found := false
+		for _, pg := range allPages {
+			if core.AlwaysFolder(pg, []string{e}) != "" {
+				found = true
+				break
+			}
+		}
+		if !found && !core.Exists(filepath.Join(p.Dir(), "memories", filepath.FromSlash(e))) {
+			info.NoFolder = append(info.NoFolder, e)
+		}
+	}
+
+	var rules []*core.Page
+	byKind := map[string][]*core.Page{}
+	var sessions []*core.Page
+	for _, pg := range pages {
+		switch {
+		case pg.Kind == "session":
+			sessions = append(sessions, pg)
+		case core.AlwaysFolder(pg, always) != "":
+			rules = append(rules, pg)
+			byKind[pg.Kind] = append(byKind[pg.Kind], pg)
+		default:
+			byKind[pg.Kind] = append(byKind[pg.Kind], pg)
+		}
+	}
+	sort.SliceStable(rules, func(i, j int) bool { return rules[i].Repo < rules[j].Repo })
+
+	// what is never cut: the title, the rules, and where the agent is working
+	fixed := []string{"# Project memory (git-memory)"}
+	if len(rules) > 0 {
+		var refs []string
+		for _, r := range rules {
+			refs = append(refs, core.PageRef(r))
+			info.Rules = append(info.Rules, core.PageRef(r))
+		}
+		var body []string
+		for _, r := range rules {
+			body = append(body, fmt.Sprintf("### %s%s\n%s", r.Title, scopeTag(r), core.WithoutTitle(r.Body)))
+		}
+		bodies := strings.Join(body, "\n\n")
+		noun := "pages"
+		if len(rules) == 1 {
+			noun = "page"
+		}
+		section := fmt.Sprintf("## Rules, loaded in full (the \"always\" folders of %s: %s)\n%d %s, %s, already read, so do not read them again: %s\nThese are the project's own rules. Follow them.\n\n", core.RootFile, strings.Join(always, ", "), len(rules), noun, kb(len(bodies)), strings.Join(refs, ", ")) + bodies
+		info.RulesChars = len(section)
+		fixed = append(fixed, section)
+	}
+	if p.Scope != "" {
+		fixed = append(fixed, fmt.Sprintf("You are working in the scope \"%s\": only its memories, the project's own and the global ones are read (the project's other scopes are in the repository and left out), and new memories go to %s. Stay in it: look beyond it only when the user asks in that request (\"all scopes\", or naming another scope), then search %s (every scope), or that scope's folder %s. To write into another scope for one request, run %s agent scope <name>, do the work, and put it back with %s agent scope %s.", p.Scope, p.ScopeRel(), strings.Join([]string{p.Rel("memories"), p.Rel("scopes")}, " "), p.Rel("scopes/<name>"), cli, cli, p.Scope))
+	}
+
+	// what can be read: one line per kind, then the pages
+	var mapLines []string
+	kinds := p.Kinds()
+	var custom []string
+	for _, k := range kinds {
+		n := len(byKind[k.Name])
+		if n == 0 && !k.Custom {
+			continue
+		}
+		desc := strings.TrimRight(k.Description, ".")
+		if desc == "" {
+			desc = "(no description)"
+		}
+		line := fmt.Sprintf("- %s (%d): %s", k.Name, n, desc)
+		if full := countRules(rules, k.Name); full > 0 {
+			line += fmt.Sprintf(" [%d of them in full above]", full)
+		}
+		mapLines = append(mapLines, line)
+		if k.Custom {
+			custom = append(custom, "#"+k.Name)
+		}
+	}
+	if len(sessions) > 0 {
+		mapLines = append(mapLines, fmt.Sprintf("- sessions (%d): what past agent sessions did (local files; the \"## Outcome\" section says what each did)", len(sessions)))
+	}
+	mapText := "## What you can read\n" + strings.Join(mapLines, "\n")
+	if len(custom) > 0 {
+		mapText += "\nA line starting with " + strings.Join(custom, ", ") + " in a prompt saves a memory of that kind."
+	}
+	mapText += fmt.Sprintf("\nRead a page with %[1]s show HEAD:<path>; search with %[1]s grep -n -i \"<terms>\" -- %[2]s; %[1]s list <kind> lists a kind. Read a decision before editing the area it covers. A page can be found by its title below; the sessions are plain files under %[3]s/.", cli, strings.Join(p.ReadPaths(), " "), core.MemoryFolder)
+
+	type line struct{ kind, text string }
+	var lines []line
+	seen := map[string]bool{}
+	for _, k := range kinds {
+		seen[k.Name] = true
+	}
+	order := append([]string(nil), kindNamesOf(kinds)...)
+	var extra []string
+	for k := range byKind {
+		if !seen[k] {
+			extra = append(extra, k)
+		}
+	}
+	sort.Strings(extra)
+	order = append(order, extra...)
+	for _, k := range order {
+		list := filterPages(byKind[k], func(pg *core.Page) bool { return core.AlwaysFolder(pg, always) == "" })
+		core.SortPagesNewest(list)
+		for _, pg := range list {
+			lines = append(lines, line{k, fmt.Sprintf("- [%s]%s %s (%s)", pg.Kind, scopeTag(pg), pg.Title, core.PageRef(pg))})
+		}
+	}
+	core.SortPagesNewest(sessions)
+	for _, pg := range firstN(sessions, cfg.Briefing.RecentSessions) {
+		outcome, _, _ := strings.Cut(core.SectionOf(pg.Body, "Outcome"), "\n")
+		agent := pg.Meta.Str("agent")
+		if agent == "" {
+			agent = "?"
+		}
+		text := fmt.Sprintf("- [session] %s (%s): %s", day(pg), agent, pg.Title)
+		if outcome != "" {
+			text += " → " + core.OneLine(outcome, 200)
+		}
+		lines = append(lines, line{"session", text + " (" + core.PageRef(pg) + ")"})
+	}
+
+	head := strings.Join(fixed, "\n\n") + "\n\n" + mapText
+	const warnReserve = 700
+	budget := cfg.Briefing.MaxChars - len(head) - warnReserve
+	if len(rules) > 0 && len(head)+warnReserve > cfg.Briefing.MaxChars {
+		info.RulesTooBig = true
+	}
+	var listed []string
+	used := 0
+	for i, l := range lines {
+		if used+len(l.text)+1 > budget {
+			for _, rest := range lines[i:] {
+				info.Unlisted[rest.kind]++
+			}
+			break
+		}
+		listed = append(listed, l.text)
+		used += len(l.text) + 1
+	}
+	out := head
+	if len(listed) > 0 {
+		out += "\n\n## Pages (title and where to read it)\n" + strings.Join(listed, "\n")
+	}
+	if warning := briefingWarning(info, cli); warning != "" {
+		out += "\n\n" + warning
+	}
+	info.Chars = len(out)
+	return out, info
+}
+
+func countRules(rules []*core.Page, kind string) int {
+	n := 0
+	for _, r := range rules {
+		if r.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// briefingWarning tells the agent that the briefing did not fit, and what to ask the user.
+func briefingWarning(info BriefingInfo, cli string) string {
+	if !info.Cut() {
 		return ""
 	}
-	b := cfg.Briefing
-	parts := []string{"# Project memory (git-memory)"}
-
-	pinned := filterPages(pages, func(p *core.Page) bool { return p.Tier == "core" })
-	if len(pinned) > 0 {
-		parts = append(parts, "## Core notes")
-		for _, p := range pinned {
-			parts = append(parts, fmt.Sprintf("### %s%s\n%s", p.Title, scopeTag(p), core.Truncate(core.WithoutTitle(p.Body), 1200)))
-		}
+	var kinds []string
+	total := 0
+	for k, n := range info.Unlisted {
+		kinds = append(kinds, fmt.Sprintf("%s %d", k, n))
+		total += n
 	}
-
-	rest := filterPages(pages, func(p *core.Page) bool { return p.Tier != "core" && p.Kind != "session" })
-
-	// Every decision is listed (one line each), not just the recent ones: a decision stays true until it is superseded.
-	decisions := filterPages(rest, func(p *core.Page) bool { return p.Kind == "decision" })
-	core.SortPagesNewest(decisions)
-	if len(decisions) > 0 {
-		parts = append(parts, "## Decisions in force")
-		for _, p := range firstN(decisions, b.MaxDecisions) {
-			parts = append(parts, fmt.Sprintf("- %s%s — %s (%s)", p.Title, scopeTag(p), firstLine(p), core.PageRef(p)))
-		}
-		if len(decisions) > b.MaxDecisions {
-			parts = append(parts, fmt.Sprintf("- … %d more (search for them)", len(decisions)-b.MaxDecisions))
-		}
+	sort.Strings(kinds)
+	var w string
+	if info.RulesTooBig {
+		w = fmt.Sprintf("⚠ The rules alone (%s) are longer than the briefing's limit (%d characters), so no page list was added. They were loaded in full anyway: nothing was cut from them.", kb(info.RulesChars), info.MaxChars)
+	} else {
+		w = fmt.Sprintf("⚠ The briefing was cut at its limit of %d characters: %d pages are not listed (%s). They are still in the memory: %s list <kind> shows them.", info.MaxChars, total, strings.Join(kinds, ", "), cli)
 	}
-
-	others := filterPages(rest, func(p *core.Page) bool { return p.Kind != "decision" })
-	core.SortPagesNewest(others)
-	if others = firstN(others, b.RecentMemories); len(others) > 0 {
-		parts = append(parts, "## Procedures, facts and notes (newest first)")
-		for _, p := range others {
-			parts = append(parts, fmt.Sprintf("- [%s]%s %s — %s (%s)", p.Kind, scopeTag(p), p.Title, firstLine(p), core.PageRef(p)))
-		}
-	}
-
-	sessions := filterPages(pages, func(p *core.Page) bool { return p.Kind == "session" })
-	core.SortPagesNewest(sessions)
-	if sessions = firstN(sessions, b.RecentSessions); len(sessions) > 0 {
-		parts = append(parts, "## Recent sessions")
-		for _, p := range sessions {
-			outcome, _, _ := strings.Cut(core.SectionOf(p.Body, "Outcome"), "\n")
-			agent := p.Meta.Str("agent")
-			if agent == "" {
-				agent = "?"
-			}
-			line := fmt.Sprintf("- %s (%s): %s", day(p), agent, p.Title)
-			if outcome != "" {
-				line += " → " + core.OneLine(outcome, 200)
-			}
-			parts = append(parts, line+" ("+core.PageRef(p)+")")
-		}
-	}
-
-	scope := ""
-	if p.Scope != "" {
-		scope = fmt.Sprintf(" You are working in the scope \"%s\": only its memories, the project's own and the global ones are read (the project's other scopes are in the repository and left out), and new memories go to %s. Stay in it: look beyond it only when the user asks in that request (\"all scopes\", or naming another scope), then search %s (every scope), or that scope's folder %s. To write into another scope for one request, run %s agent scope <name>, do the work, and put it back with %s agent scope %s.", p.Scope, p.ScopeRel(), strings.Join([]string{p.Rel("memories"), p.Rel("core"), p.Rel("scopes")}, " "), p.Rel("scopes/<name>"), cli, cli, p.Scope)
-	}
-	parts = append(parts, fmt.Sprintf("The memory is a git repository, and %[1]s is git run inside it (run from the project's root).%[5]s %[1]s grep -n -i \"<terms>\" -- %[2]s finds earlier decisions, procedures and facts (past sessions are local files kept out of git: %[1]s list sessions lists them, and each is a plain file under %[4]s/); %[1]s show HEAD:<path> prints a page; to store a new one, write a markdown page under %[3]s/ and commit it with %[1]s add / %[1]s commit.", cli, strings.Join(p.ReadPaths(), " "), core.InRoot(p.WriteRel(), "memories/<kind>"), core.MemoryFolder, scope))
-	return core.Truncate(strings.Join(parts, "\n\n"), b.MaxChars)
+	return w + " Tell the user, and ask them to review the \"briefing\" settings in " + core.RootFile + " (the \"always\" folders, \"maxChars\"), shorten the long pages with /memory-refine, or have you write a shorter brief by hand."
 }
 
 // buildRecall finds the memories relevant to a single prompt (used where the agent supports prompt-time injection).
@@ -132,7 +288,11 @@ func buildRecall(pages []*core.Page, cfg core.Config, prompt string) string {
 	}
 	var lines []string
 	for _, h := range hits {
-		lines = append(lines, fmt.Sprintf("- [%s]%s %s (%s): %s", h.Kind, map[bool]string{true: " {global}"}[h.Scope == "global"], h.Title, h.Ref, h.Snippet))
+		about := h.Description // what the page says it is for, else the line of it that matched
+		if about == "" {
+			about = h.Snippet
+		}
+		lines = append(lines, fmt.Sprintf("- [%s]%s %s (%s): %s", h.Kind, map[bool]string{true: " {global}"}[h.Scope == "global"], h.Title, h.Ref, about))
 	}
 	return core.Truncate("Possibly related project memory (git-memory):\n"+strings.Join(lines, "\n"), r.MaxChars)
 }

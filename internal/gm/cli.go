@@ -35,7 +35,7 @@ const helpText = `git-memory: git, pointed at your memory repository
                              project's git status). Also the way to use a .git-memory that already has files in it.
   git-memory clone <url>     use an existing memory repository: clones it into .git-memory in the current folder
 
-git-memory keeps six words for itself, all unknown to git:
+git-memory keeps eleven words for itself, all unknown to git:
 
   git-memory doctor [--report]
                              the version, and the health of the memory repository and of the project you are in:
@@ -55,9 +55,25 @@ git-memory keeps six words for itself, all unknown to git:
                              project's folder).
   git-memory sync [--no-push] | --continue | --abort
                              share your memory with the team: fetches the remote, merges the default branch (main)
-                             into your branch (named after your git user name, the one your commits go to) and
+                             into your branch (named after your git user name and a short hash of your email, the one your commits go to) and
                              pushes it to main. A conflict stops the merge: resolve the files, git-memory add
                              them, git-memory sync --continue. (The /memory-sync command settles them for you.)
+  git-memory session [<id>|<file>] [--full] [--max-chars <n>]
+                             print what was said in one agent session (the current one, one by id, or a transcript or
+                             session page by file): prompts and replies in order, then files and commands. Tool output
+                             is left out, secrets redacted. It feeds /memory-recap. list sessions shows the ids.
+  git-memory kind [<name> <description>]
+                             add a kind of memory next to decision, procedure, fact and note: a name and one line
+                             saying what belongs in it (git-memory kind preference How the team wants things done).
+                             The description is what agents read to file a new memory under the right kind, and
+                             #<name> at the start of a prompt line saves one of it. Alone, lists the kinds.
+  git-memory supersede <page> [--reason <text>] [--by <page>]
+                             retire a memory that is no longer true (status: superseded, with the day and the reason).
+                             It leaves briefings and recall, and is removed after keepDays (30) unless kept.
+  git-memory keep <page>     bring a superseded page back and mark it kept: the automatic check leaves it alone.
+  git-memory verify          the upkeep: removes the pages superseded for more than keepDays and lists the ones due to
+                             be checked against the code (/memory-verify does the checking in your session; the
+                             hooks do it in the background with Claude Code, at most every 7 days: --auto).
   git-memory agent init <claude|copilot|codex|cursor|gemini|all>... [--root <folder>] [--scope <name>|--no-scope] [--no-commands] [--no-instructions]
                              wire the project in the current directory for the agents you name (all = every
                              agent; naming none is an error): creates its .git-memory (if missing), and for each agent its hooks (session
@@ -67,11 +83,36 @@ git-memory keeps six words for itself, all unknown to git:
                              repository's top). --scope chooses the scope
                              (a part of the project, e.g. a module) this checkout reads and writes: the others
                              stay in the repository, unread (local to the checkout, never committed).
-                             Adds nothing to the project's tracked files, but .git-memory.json when --root is given.
+                             Adds nothing to the project's tracked files but .git-memory.json: it gets the settings it lacks, with their defaults (and the root when --root is given).
   git-memory agent scope [<name>|--clear]
                              choose the scope (a part of the project, e.g. a module) this checkout works in, or
                              show it. Only its memories, the project's and the global ones are read; the others
                              stay in the repository, unread. A prompt can read beyond it ("across all scopes").
+  git-memory agent link [<agent>...] [--remove]
+                             make the agent/ links to the agents' own memory folders again (agent init made them):
+                             a new link where an agent's folder appeared, a changed one replaced, a dead one removed.
+                             Without names, the agents this project is wired for. --remove deletes them.
+  git-memory agent autosync [off|pull|push] [--minutes <n>] [--resolve|--no-resolve]
+                             let the agents' hooks sync the memory in the background: pull (fetch, merge the team's work
+                             in) or push (and share yours), at most every n minutes (15). A conflict is taken back and
+                             reported in the next briefing; --resolve starts a headless Claude Code to settle it.
+                             Local to this checkout; pull is the default, off
+                             shows a reminder at the end of a turn that changed the memory.
+  git-memory agent verify [on|off] [--keep-days <n>] [--every-days <n>]
+                             turn the automatic upkeep on or off for the project (.git-memory.json, committed with it)
+                             and set how long a superseded page stays (30 days) and how often pages are checked (7).
+  git-memory agent sessions [share|local]
+                             keep the session pages out of git (local, the default) or commit them with the memories
+                             (share) so git-memory sync carries them to every machine that has the memory, where
+                             list sessions shows them and session <id> reads them. The choice is the project's
+                             (.git-memory.json, committed with it): everyone who reads the remote can read the pages.
+  git-memory agent sessions prune [--older-than <days>] [--no-recap] [--dry-run]
+                             housekeeping: replace session pages older than sessions.keepDays (90) by a short digest in
+                             archive/. A recap always comes first (/memory-prune does it: what lasts becomes memories,
+                             the rest goes in the digest); a page not recapped is left and listed (exit 2) unless you
+                             pass --no-recap, which makes the digest from the page itself.
+  git-memory agent sessions archive <id> --summary <text>
+                             write the digest of one recapped session (what /memory-prune uses)
   git-memory agent hook <agent> <event>    the hook entry point (reads the event payload on stdin)
   git-memory agent version
 
@@ -88,7 +129,7 @@ func out(a ...any) { fmt.Println(a...) }
 // `git help -a`), so nothing a user types for git is ever intercepted.
 const agentWord = "agent"
 
-var ownWords = []string{agentWord, "doctor", "list", "promote", "demote", "sync"}
+var ownWords = []string{agentWord, "doctor", "list", "promote", "demote", "sync", "session", "kind", "supersede", "keep", "verify"}
 
 // optionsWithValue are git's global options whose value is the next argument.
 var optionsWithValue = map[string]bool{"-C": true, "-c": true, "--git-dir": true, "--work-tree": true, "--namespace": true}
@@ -185,6 +226,14 @@ func runAgent(args []string) int {
 		command.AgentInit(flags, pos)
 	case "scope":
 		command.AgentScope(flags, pos)
+	case "link":
+		return command.AgentLink(flags, pos)
+	case "autosync":
+		command.AgentAutosync(flags, pos)
+	case "verify":
+		command.AgentVerify(flags, pos)
+	case "sessions":
+		command.AgentSessions(flags, pos)
 	case "hook":
 		var agent, event string
 		if len(pos) > 0 {
@@ -197,7 +246,7 @@ func runAgent(args []string) int {
 	case "version":
 		out("git-memory " + displayVersion())
 	default:
-		core.Fail(`unknown command "%s %s" (try: %s init | scope | hook | version)`, agentWord, args[0], agentWord)
+		core.Fail(`unknown command "%s %s" (try: %s init | scope | link | autosync | verify | sessions | hook | version)`, agentWord, args[0], agentWord)
 	}
 	return 0
 }
@@ -232,6 +281,21 @@ func Main(args []string) (code int) {
 	case args[0] == "demote":
 		flags, pos := core.ParseArgs(args[1:])
 		return command.Demote(flags, pos)
+	case args[0] == "session":
+		flags, pos := core.ParseArgs(args[1:])
+		return command.Session(flags, pos)
+	case args[0] == "kind":
+		flags, pos := core.ParseArgs(args[1:])
+		return command.Kind(flags, pos)
+	case args[0] == "supersede":
+		flags, pos := core.ParseArgs(args[1:])
+		return command.Supersede(flags, pos)
+	case args[0] == "keep":
+		flags, pos := core.ParseArgs(args[1:])
+		return command.Keep(flags, pos)
+	case args[0] == "verify":
+		flags, pos := core.ParseArgs(args[1:])
+		return command.Verify(flags, pos)
 	case args[0] == "sync":
 		flags, pos := core.ParseArgs(args[1:])
 		return command.Sync(flags, pos)

@@ -59,7 +59,7 @@ func TestTriggersIn(t *testing.T) {
 		"We decided to use Redis, can you wire it up?",
 		"remember that",
 		"#remember short",
-	}, "\n"))
+	}, "\n"), nil)
 	var got [][2]string
 	for _, c := range found {
 		got = append(got, [2]string{c.Kind, c.Text})
@@ -74,6 +74,29 @@ func TestTriggersIn(t *testing.T) {
 	}
 	if found[0].Title != "we deploy on Tuesdays only" {
 		t.Errorf("title = %q", found[0].Title)
+	}
+}
+
+func TestTriggersInKnowsTheKindsAProjectAdded(t *testing.T) {
+	found := triggersIn(strings.Join([]string{
+		"#preference keep answers short and plain",
+		"#Run-Book restart the worker with make worker",
+		"#run something that is not a kind at all",
+		"#preference: tabs, never spaces",
+		"preference: pasted prose is never a memory",
+		"#preferences is not the kind preference",
+		"#decision public APIs are REST",
+	}, "\n"), []string{"preference", "run-book", "run"})
+	var got [][2]string
+	for _, c := range found {
+		got = append(got, [2]string{c.Kind, c.Text})
+	}
+	want := [][2]string{
+		{"preference", "keep answers short and plain"}, {"run-book", "restart the worker with make worker"},
+		{"run", "something that is not a kind at all"}, {"preference", "tabs, never spaces"}, {"decision", "public APIs are REST"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v\nwant %v", got, want)
 	}
 }
 

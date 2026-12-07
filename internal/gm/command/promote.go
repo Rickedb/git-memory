@@ -71,7 +71,7 @@ func copyPage(p *core.Project, src promoteSource, dest string) string {
 	}
 	pg := core.ParsePage(text, src.rel, "")
 	kind := strings.ToLower(pg.Meta.Str("kind"))
-	if !core.IsKind(kind) {
+	if !p.IsKind(kind) {
 		kind = kindFromType(pg.Meta.Str("type"))
 	}
 	title := pg.Title

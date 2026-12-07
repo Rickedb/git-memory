@@ -97,7 +97,7 @@ func checkProject(p *core.Project, add func(status, label, detail string)) {
 	rel := func(f string) string { r, _ := filepath.Rel(p.Root, f); return core.Slash(r) }
 
 	pages := core.ListProjectPages(p)
-	var own, sessions, global int
+	var own, sessions, global, undescribed int
 	for _, pg := range pages {
 		switch {
 		case pg.Scope == "global":
@@ -107,8 +107,11 @@ func checkProject(p *core.Project, add func(status, label, detail string)) {
 		default:
 			own++
 		}
+		if pg.Kind != "session" && pg.Status == "active" && pg.Description == "" {
+			undescribed++
+		}
 	}
-	add("ok", "Project folder", folderShown(p.DirRel())+" (the project's memories: memories/, core/, scopes/, sessions/)")
+	add("ok", "Project folder", folderShown(p.DirRel())+" (the project's memories: memories/, scopes/, sessions/)")
 	scopes := p.Scopes()
 	switch {
 	case p.Scope != "":
@@ -122,8 +125,22 @@ func checkProject(p *core.Project, add func(status, label, detail string)) {
 	}
 	add("ok", "Write folder", folderShown(p.WriteRel())+" (where new memories go)")
 	add("ok", "Read folders", strings.Join(p.ReadPaths(), " "))
+	checkBriefing(p, add)
+	checkAgentLinks(p, add)
+	checkAutosync(p, add)
 	if p.AutoCommitOn {
 		add("ok", "Auto commit", "on ("+core.RootFile+"): every change under "+folderShown(p.DirRel())+" is committed when a session starts, a turn ends or a session ends")
+	}
+	if p.ShareSessions {
+		add("ok", "Sessions", "shared ("+core.RootFile+"): session pages are committed and travel with the memory (git-memory agent sessions local keeps them here)")
+	}
+	if days := core.SessionKeepDays(p.Mem); days > 0 {
+		if n := len(p.SessionsOlderThan(days, time.Now())); n > 0 {
+			add("info", "Old sessions", fmt.Sprintf("%s older than %d days can be pruned (/memory-prune recaps them first)", plural(n, "session page", "session pages"), days))
+		}
+	}
+	if undescribed > 0 {
+		add("info", "Descriptions", fmt.Sprintf("%s without a \"description\" in its header (its first line stands in; /memory-refine adds one)", plural(undescribed, "memory", "memories")))
 	}
 	add("ok", "Pages", fmt.Sprintf("%s and %s in this project, %d global", plural(own, "memory", "memories"), plural(sessions, "session", "sessions"), global))
 
@@ -316,4 +333,80 @@ func Doctor(flags core.Flags, version string) int {
 		return 1
 	}
 	return 0
+}
+
+// checkAgentLinks reports the links to the agents' own memory folders (see linkAgentSources).
+func checkAgentLinks(p *core.Project, add func(status, label, detail string)) {
+	dir := filepath.Join(p.Mem, filepath.FromSlash(p.Base), agentLinksFolder)
+	var found, broken []string
+	for _, name := range agentSourceNames {
+		link := filepath.Join(dir, name)
+		fi, err := os.Lstat(link)
+		if err != nil || !isLink(link, fi) {
+			continue
+		}
+		target, _ := os.Readlink(link)
+		found = append(found, name+" → "+target)
+		if !core.Exists(link) {
+			broken = append(broken, name)
+		}
+	}
+	switch {
+	case len(found) == 0:
+		add("info", "Agent links", "none (git-memory agent init <agent> links the agents' own memory folders into "+folderShown(core.InRoot(p.Base, agentLinksFolder))+"/)")
+	case len(broken) > 0:
+		add("info", "Agent links", strings.Join(found, ", ")+" ("+strings.Join(broken, ", ")+": the agent has not made its folder yet)")
+	default:
+		add("ok", "Agent links", strings.Join(found, ", "))
+	}
+}
+
+// checkAutosync reports what this checkout syncs by itself, and conflicts an automatic sync left.
+func checkAutosync(p *core.Project, add func(status, label, detail string)) {
+	cfg := core.ReadAutoSync(p.Data)
+	if cfg.Mode == "off" {
+		add("warn", "Auto sync", "off: the team's memory is not pulled and yours is not shared (git-memory agent autosync pull|push turns it on)")
+	} else {
+		add("ok", "Auto sync", strings.TrimPrefix(describeAutosync(cfg), "autosync: "))
+	}
+	if st, ok := core.ReadSyncState(p.Data); ok {
+		note := " (/memory-sync settles them)"
+		if strings.HasSuffix(st.Resolver, "started") {
+			note = " (an agent was started to settle them; if they are still listed, /memory-sync does)"
+		} else if st.Resolver != "" {
+			note = " (" + st.Resolver + "; /memory-sync settles them)"
+		}
+		add("warn", "Sync conflicts", "the last automatic sync stopped on "+strings.Join(st.Files, ", ")+note)
+	}
+}
+
+// checkBriefing reports how the briefing comes out: how long it is against its limit, which pages are loaded in full,
+// what did not fit, and the settings that point at nothing. It also finds the core/ folders of an older layout.
+func checkBriefing(p *core.Project, add func(status, label, detail string)) {
+	_, info := hook.Briefing(p)
+	where := "(" + core.RootFile + ")"
+	if len(p.Briefing.Always) == 0 {
+		where = "(no \"always\" folder in " + core.RootFile + ": every page is only listed)"
+	}
+	detail := fmt.Sprintf("%d of %d characters; %s loaded in full %s", info.Chars, info.MaxChars, plural(len(info.Rules), "page", "pages"), where)
+	switch {
+	case info.RulesTooBig:
+		add("warn", "Briefing", detail+": the rules alone are longer than the limit, so no page list fits (shorten them, or raise \"maxChars\")")
+	case info.Cut():
+		n := 0
+		for _, c := range info.Unlisted {
+			n += c
+		}
+		add("warn", "Briefing", detail+fmt.Sprintf(": cut, %s not listed (review \"always\" and \"maxChars\", or shorten pages with /memory-refine)", plural(n, "page", "pages")))
+	default:
+		add("ok", "Briefing", detail)
+	}
+	for _, e := range info.NoFolder {
+		add("warn", "Briefing always", fmt.Sprintf("%q matches no folder of memories/ (a kind is a folder there; git-memory list kinds)", e))
+	}
+	for _, old := range []string{p.Rel("core"), core.InRoot(p.GlobalRel(), "core")} {
+		if core.Exists(filepath.Join(p.Mem, filepath.FromSlash(old))) {
+			add("warn", "Old folder", old+"/ is no longer read: move its pages into memories/<kind>/ (list the kind under \"briefing\": {\"always\": [...]} in "+core.RootFile+" to load it in full) and remove the folder")
+		}
+	}
 }

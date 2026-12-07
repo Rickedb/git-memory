@@ -5,19 +5,21 @@ package gm
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
 
 // Each agent's files: its hooks, one slash command, and its instructions file when it has one.
 var agentFiles = map[string][]string{
-	"claude":  {".claude/settings.local.json", ".claude/skills/memory-recall/SKILL.md", ".claude/rules/git-memory.md"},
-	"copilot": {".github/hooks/git-memory.json", ".github/prompts/memory-recall.prompt.md", ".github/instructions/git-memory.instructions.md"},
-	"codex":   {".codex/hooks.json", ".agents/skills/memory-recall/SKILL.md"},
-	"cursor":  {".cursor/hooks.json", ".cursor/commands/memory-recall.md", ".cursor/rules/git-memory.mdc"},
-	"gemini":  {".gemini/settings.json", ".gemini/commands/memory-recall.toml"},
+	"claude":  {".claude/settings.local.json", ".claude/skills/memory-search/SKILL.md", ".claude/rules/git-memory.md"},
+	"copilot": {".github/hooks/git-memory.json", ".github/prompts/memory-search.prompt.md", ".github/instructions/git-memory.instructions.md"},
+	"codex":   {".codex/hooks.json", ".agents/skills/memory-search/SKILL.md"},
+	"cursor":  {".cursor/hooks.json", ".cursor/commands/memory-search.md", ".cursor/rules/git-memory.mdc"},
+	"gemini":  {".gemini/settings.json", ".gemini/commands/memory-search.toml"},
 }
 
 func TestEveryAgentIsWiredByNameAndOnlyItsOwnFilesAreWritten(t *testing.T) {
@@ -55,7 +57,7 @@ func TestEveryAgentIsWiredByNameAndOnlyItsOwnFilesAreWritten(t *testing.T) {
 	e.has(doc, "✓ Codex hooks: 6 events")
 	e.has(doc, "✓ Cursor hooks: 7 events")
 	e.has(doc, "✓ Gemini CLI hooks: 6 events")
-	e.has(doc, "✓ Slash commands: Claude Code 9/9, Copilot 9/9, Codex 9/9, Cursor 9/9, Gemini CLI 9/9")
+	e.has(doc, "✓ Slash commands: Claude Code 12/12, Copilot 12/12, Codex 12/12, Cursor 12/12, Gemini CLI 12/12")
 
 	// what a person has to do themselves is said once, for the agent that needs it
 	only := e.newRepoNoMemory("notes")
@@ -129,12 +131,12 @@ func TestSlashCommandsAreWrittenInEachAgentsOwnFormat(t *testing.T) {
 	e.has(rule, "# Project memory (git-memory)")
 
 	// a command of the user's own, with the same name, is kept
-	e.write(filepath.Join(dir, ".cursor/commands/memory-recall.md"), "my own recall\n")
+	e.write(filepath.Join(dir, ".cursor/commands/memory-search.md"), "my own search\n")
 	e.write(filepath.Join(dir, ".gemini/commands/memory-forget.toml"), "prompt = 'mine'\n")
 	out := e.gm(dir, "agent", "init", "cursor", "gemini")
-	e.has(out, "note: kept your own .cursor/commands/memory-recall.md")
+	e.has(out, "note: kept your own .cursor/commands/memory-search.md")
 	e.has(out, "note: kept your own .gemini/commands/memory-forget.toml")
-	e.eq(e.read(filepath.Join(dir, ".cursor/commands/memory-recall.md")), "my own recall\n")
+	e.eq(e.read(filepath.Join(dir, ".cursor/commands/memory-search.md")), "my own search\n")
 }
 
 func TestCodexSessionIsRecordedAndBriefed(t *testing.T) {
@@ -255,7 +257,9 @@ func TestMemoriesCanLiveInAFolderOfTheMemoryRepository(t *testing.T) {
 	e.has(out, "wrote .git-memory.json")
 
 	// the setting is a file of the project, left for the project to commit; the memory repository does not get it
-	e.eq(e.readJSON(filepath.Join(dir, ".git-memory.json")), map[string]any{"root": root})
+	cfg := e.readJSON(filepath.Join(dir, ".git-memory.json"))
+	e.eq(cfg["root"], root)
+	e.eq(cfg["shareSessions"], false, "the other settings are written with their defaults")
 	e.ok(!e.exists(filepath.Join(e.home, ".git-memory.json")), "the memory repository got the root file")
 	e.eq(strings.TrimSpace(e.git(dir, "status", "--porcelain", "--", ".git-memory.json")), "?? .git-memory.json", "the project's file is not git-excluded")
 	e.git(dir, "add", ".git-memory.json") // the project's owner commits it with the project
@@ -269,7 +273,7 @@ func TestMemoriesCanLiveInAFolderOfTheMemoryRepository(t *testing.T) {
 	// the instructions name the folder in every path they teach
 	rules := e.read(filepath.Join(dir, ".claude/rules/git-memory.md"))
 	e.has(rules, ".git-memory/docs/memory/\n  memories/<kind>/")
-	e.has(rules, "-- docs/memory/memories docs/memory/core docs/memory/scopes docs/memory/global")
+	e.has(rules, "-- docs/memory/memories docs/memory/scopes docs/memory/global")
 	e.has(rules, "docs/memory/memories/decision/use-pnpm.md")
 	e.has(rules, "The memory root of this repository is `docs/memory`")
 
@@ -292,7 +296,7 @@ func TestMemoriesCanLiveInAFolderOfTheMemoryRepository(t *testing.T) {
 
 	// the next session is briefed with paths that git can use as they are
 	start := e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "rootsess2"})
-	e.has(ctxOf(start), "-- docs/memory/memories docs/memory/core docs/memory/scopes docs/memory/global")
+	e.has(ctxOf(start), "-- docs/memory/memories docs/memory/scopes docs/memory/global")
 	e.has(ctxOf(start), "(docs/memory/memories/")
 
 	// list, promote and demote work on the pages where they are
@@ -364,7 +368,10 @@ func TestTheMemoryRootMustBeAFolderInsideTheRepository(t *testing.T) {
 
 	// --root keeps what else the file has
 	e.gm(dir, "agent", "init", "claude", "--root", "docs/x")
-	e.eq(e.readJSON(rootFile), map[string]any{"root": "docs/x", "other": float64(1)})
+	cfg := e.readJSON(rootFile)
+	e.eq(cfg["root"], "docs/x")
+	e.eq(cfg["other"], float64(1), "what the file has is kept")
+	e.eq(cfg["autoCommit"], false)
 	e.gm(dir, "agent", "init", "claude", "--root", ".")
 	e.eq(at(e.readJSON(rootFile), "root"), ".")
 }
@@ -409,7 +416,7 @@ func TestOnlyTheChosenScopeIsRead(t *testing.T) {
 	rows, doc = e.doctor(dir)
 	e.has(doc, "✓ Scope: checkout (local to this checkout; the project's other scopes are not read)")
 	e.eq(rows["Write folder"], proj+"scopes/checkout (where new memories go)")
-	e.eq(rows["Read folders"], proj+"memories "+proj+"core "+proj+"scopes/checkout global")
+	e.eq(rows["Read folders"], proj+"memories "+proj+"scopes/checkout global")
 
 	start = ctxOf(e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "sc1"}))
 	e.has(start, "Project wide rule")
@@ -418,7 +425,7 @@ func TestOnlyTheChosenScopeIsRead(t *testing.T) {
 	e.lacks(start, "Search uses Elastic", "another scope was briefed")
 	e.has(start, `You are working in the scope "checkout"`)
 	e.has(start, `look beyond it only when the user asks in that request ("all scopes", or naming another scope)`)
-	e.has(start, "-- "+proj+"memories "+proj+"core "+proj+"scopes/checkout global")
+	e.has(start, "-- "+proj+"memories "+proj+"scopes/checkout global")
 
 	// recall does not see the other scope either, and what is saved goes into the chosen one
 	recall := ctxOf(e.hook(dir, "claude", "UserPromptSubmit", map[string]any{"session_id": "sc1", "prompt": "how does indexing work with elastic and search?"}))
@@ -452,7 +459,7 @@ func TestOnlyTheChosenScopeIsRead(t *testing.T) {
 
 	// the agents are taught the same folders
 	rules := e.read(filepath.Join(dir, ".claude/rules/git-memory.md"))
-	e.has(rules, "-- "+proj+"memories "+proj+"core "+proj+"scopes/checkout global")
+	e.has(rules, "-- "+proj+"memories "+proj+"scopes/checkout global")
 	e.has(rules, "You work in the scope `checkout`")
 	e.has(rules, "look beyond it only when the user asks in that request")
 	e.has(rules, "write one page under `"+proj+"scopes/checkout/memories/")
@@ -551,7 +558,7 @@ func TestAgentScopeChoosesTheScopeOnItsOwn(t *testing.T) {
 
 	out = e.gm(dir, "agent", "scope", "--clear")
 	e.has(out, "no scope: every scope is read")
-	e.has(e.read(filepath.Join(dir, ".claude/rules/git-memory.md")), "-- "+proj+"memories "+proj+"core "+proj+"scopes "+proj+"global")
+	e.has(e.read(filepath.Join(dir, ".claude/rules/git-memory.md")), "-- "+proj+"memories "+proj+"scopes "+proj+"global")
 	e.ok(!e.exists(filepath.Join(dir, ".git", "git-memory", "scope")), "the scope file is still there")
 
 	for _, args := range [][]string{{"agent", "scope", "Not A Scope"}, {"agent", "scope", "a", "b"}, {"agent", "scope", "a", "--clear"}} {
@@ -581,7 +588,7 @@ func TestAFailedInitDoesNotBlockAgentInit(t *testing.T) {
 	e.has(errOut+e.gm(own, "agent", "init", "claude", "--no-commands"), "is not a git repository")
 }
 
-// The memory root folder holds the project's memories directly (memories/, core/, scopes/, sessions/) and global/: there
+// The memory root folder holds the project's memories directly (memories/, scopes/, sessions/) and global/: there
 // is no projects/<name> level, however the root is set.
 func TestThereIsNoProjectsFolder(t *testing.T) {
 	e := newEnv(t)
@@ -599,7 +606,7 @@ func TestThereIsNoProjectsFolder(t *testing.T) {
 	e.eq(len(s), 1, "the session page is in sessions/ at the top")
 	rows, _ := e.doctor(dir)
 	e.has(rows["Project folder"], ".")
-	e.eq(rows["Read folders"], "memories core scopes global")
+	e.eq(rows["Read folders"], "memories scopes global")
 	e.eq(e.status(dir), "")
 }
 
@@ -628,13 +635,13 @@ func TestWritingCommandsSwitchScopeForOneRequestAndGoBack(t *testing.T) {
 	dir := e.newRepoNoMemory("scope-back")
 	e.gm(dir, "agent", "init", "claude", "--scope", "checkout")
 	e.home = filepath.Join(dir, ".git-memory")
-	for _, name := range []string{"memory-remember", "memory-decide", "memory-promote"} {
+	for _, name := range []string{"memory-remember", "memory-recap", "memory-promote"} {
 		text := e.read(filepath.Join(dir, ".claude/skills", name, "SKILL.md"))
 		e.has(text, "**Another scope.**", name)
 		e.has(text, "./.git/git-memory/gm agent scope <name>", name)
 		e.has(text, "./.git/git-memory/gm agent scope --clear", name)
 	}
-	for _, name := range []string{"memory-recall", "memory-list", "memory-status", "memory-refine", "memory-forget"} {
+	for _, name := range []string{"memory-search", "memory-list", "memory-status", "memory-refine", "memory-forget"} {
 		e.lacks(e.read(filepath.Join(dir, ".claude/skills", name, "SKILL.md")), "**Another scope.**", name)
 	}
 	rules := e.read(filepath.Join(dir, ".claude/rules/git-memory.md"))
@@ -682,7 +689,7 @@ func TestAutoCommitCommitsEveryChangeUnderTheMemory(t *testing.T) {
 	e.has(e.gm(dir, "ls-files"), "global/memories/note/by-hand.md")
 
 	e.write(filepath.Join(e.home, "global/memories/fact/edited.md"), "---\nkind: fact\n---\n\n# Edited\n\nOne.\n")
-	e.write(filepath.Join(e.home, "global/core/pinned.md"), "---\nkind: note\ntier: core\n---\n\n# Pinned\n\nTwo.\n")
+	e.write(filepath.Join(e.home, "global/memories/note/pinned.md"), "---\nkind: note\n---\n\n# Pinned\n\nTwo.\n")
 	e.hook(dir, "claude", "SessionEnd", map[string]any{"session_id": "ac0"})
 	e.eq(e.gm(dir, "status", "--porcelain"), "")
 	e.has(e.gm(dir, "log", "--format=%s", "-n", "3"), "memory: auto-commit 2 changed files")
@@ -699,4 +706,113 @@ func TestAutoCommitCommitsEveryChangeUnderTheMemory(t *testing.T) {
 	e.write(filepath.Join(dir, ".git-memory.json"), `{"autoCommit": "yes"}`)
 	_, doc = e.doctor(dir)
 	e.has(doc, ".git-memory.json is not valid JSON")
+}
+
+// A project can add kinds of memory next to decision, procedure, fact and note: a name and a description. The description
+// reaches the agent in the briefing, the kind can be saved from a prompt with #<name>, and the file is committed.
+func TestAProjectCanAddItsOwnKindsOfMemory(t *testing.T) {
+	e := newEnv(t)
+	e.skipOnWindows()
+	dir := e.newRepo("kinds")
+	e.agentInit(dir, "claude")
+
+	// the built-in kinds come with a description, even before the project adds any
+	out := e.gm(dir, "list", "kinds")
+	for _, k := range []string{"decision", "procedure", "fact", "note"} {
+		e.has(out, "  "+k+"\n", "the built-in kind is listed")
+	}
+	e.has(out, "A choice that was made, with the reason for it and what was rejected.")
+	e.lacks(out, "added by the project")
+
+	// a name and a description (the words after the name are one description, quoted or not)
+	out = e.gm(dir, "kind", "preference", "How the team wants things done: style, tone and tools to use or avoid.")
+	e.has(out, "added the kind preference → kinds/preference.md")
+	file := e.read(filepath.Join(e.home, "kinds/preference.md"))
+	e.has(file, "description: How the team wants things done: style, tone and tools to use or avoid.")
+	e.has(file, "# preference")
+	e.eq(strings.TrimSpace(e.gm(dir, "log", "-1", "--format=%s")), "memory: add kind preference")
+	e.eq(e.gm(dir, "status", "--porcelain"), "", "the kind was not committed")
+	e.gm(dir, "kind", "run-book", "Step by step", "recovery", "of one service.")
+
+	// it is listed, with where it lives, and a bare `kind` lists too
+	out = e.gm(dir, "list", "kinds")
+	e.has(out, "preference (added by the project: kinds/preference.md)\n      How the team wants things done")
+	e.has(out, "run-book (added by the project: kinds/run-book.md)\n      Step by step recovery of one service.")
+	e.eq(e.gm(dir, "kind"), out, "`kind` alone is `list kinds`")
+	e.lacks(e.gm(dir, "list"), "preference (added", "kinds are not memories: list shows them only when asked")
+
+	// changing the description keeps the kind and its creation date
+	created := regexp.MustCompile(`created: (\S+)`).FindStringSubmatch(file)[1]
+	out = e.gm(dir, "kind", "preference", "Standing rules about how to work with this team.")
+	e.has(out, "updated the kind preference")
+	file = e.read(filepath.Join(e.home, "kinds/preference.md"))
+	e.has(file, "description: Standing rules about how to work with this team.")
+	e.has(file, "created: "+created)
+	e.eq(strings.TrimSpace(e.gm(dir, "log", "-1", "--format=%s")), "memory: update kind preference")
+
+	// what is refused: a built-in or reserved name, a bad name, no description, a long one
+	for _, bad := range [][]string{
+		{"kind", "decision", "mine"}, {"kind", "session", "mine"}, {"kind", "Bad Name", "mine"}, {"kind", "9lives", "mine"},
+		{"kind", "alone"}, {"kind", "long", strings.Repeat("x", 201)}, {"kind", "x" + strings.Repeat("y", 30), "too long a name"},
+	} {
+		_, errOut, code := e.gmRaw(dir, bad...)
+		e.ok(code != 0 && errOut != "", fmt.Sprintf("%v was accepted", bad[1:2]))
+	}
+	e.lacks(e.gm(dir, "ls-files"), "kinds/decision.md")
+
+	// a line starting with #<kind> in a prompt saves a memory of that kind; a name that is not a kind saves nothing
+	e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "k1"})
+	e.hook(dir, "claude", "UserPromptSubmit", map[string]any{"session_id": "k1", "prompt": "#preference keep answers short and plain\n#runbook not a kind of this project"})
+	page := e.read(filepath.Join(e.home, "memories/preference/keep-answers-short-and-plain.md"))
+	e.has(page, "kind: preference")
+	e.ok(!e.exists(filepath.Join(e.home, "memories/runbook")), "an unknown kind saved something")
+
+	// the briefing tells the agent what every kind is for, the project's own too, and how to save one
+	brief := ctxOf(e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "k2"}))
+	e.has(brief, "## What you can read")
+	e.has(brief, "- preference (1): Standing rules about how to work with this team")
+	e.has(brief, "- run-book (0): Step by step recovery of one service")
+	e.has(brief, "#preference, #run-book in a prompt saves a memory of that kind")
+	e.has(brief, "[preference]", "a memory of the project's own kind is in the briefing's list")
+
+	// a kind removed with git leaves the memories filed under it readable
+	e.gm(dir, "rm", "-q", "kinds/preference.md")
+	e.gm(dir, "commit", "-q", "-m", "retire a kind", "--", "kinds")
+	e.lacks(e.gm(dir, "list", "kinds"), "preference (added")
+	e.has(ctxOf(e.hook(dir, "claude", "SessionStart", map[string]any{"session_id": "k3"})), "keep answers short and plain")
+
+	// the instructions and the commands teach it
+	rules := e.read(filepath.Join(dir, ".claude/rules/git-memory.md"))
+	e.has(rules, "kinds/<name>.md")
+	e.has(rules, "list kinds")
+	e.has(e.read(filepath.Join(dir, ".claude/skills/memory-kind/SKILL.md")), "kind <name> \"<description>\"")
+	e.has(e.read(filepath.Join(dir, ".claude/skills/memory-remember/SKILL.md")), "list kinds")
+}
+
+// agent init writes the settings that are missing from .git-memory.json with their defaults, and never touches the ones set
+func TestAgentInitFillsInOnlyTheMissingSettings(t *testing.T) {
+	e := newEnv(t)
+	e.skipOnWindows()
+	dir := e.newRepoNoMemory("defaults")
+	file := filepath.Join(dir, ".git-memory.json")
+	e.write(file, `{"root": "docs/mem", "shareSessions": true, "verify": {"keepDays": 5}, "briefing": {"always": ["rule"]}}`)
+	e.agentInit(dir, "claude")
+	cfg := e.readJSON(file)
+	e.eq(cfg["root"], "docs/mem")
+	e.eq(cfg["shareSessions"], true, "a setting that is there is kept")
+	e.eq(cfg["autoCommit"], false, "a missing one gets its default")
+	e.eq(cfg["sessions"], map[string]any{"keepDays": float64(90)})
+	e.eq(cfg["verify"], map[string]any{"enabled": true, "keepDays": float64(5), "everyDays": float64(7)}, "inside an object too")
+	e.eq(cfg["briefing"], map[string]any{"always": []any{"rule"}, "maxChars": float64(6000)})
+	before := e.read(file)
+	e.agentInit(dir, "claude")
+	e.eq(e.read(file), before, "a second init changes nothing")
+
+	// a project with no file gets all of them, and "root" is not one of them
+	other := e.newRepoNoMemory("defaults2")
+	e.agentInit(other, "claude")
+	fresh := e.readJSON(filepath.Join(other, ".git-memory.json"))
+	_, hasRoot := fresh["root"]
+	e.ok(!hasRoot, "root is only written when it is chosen")
+	e.eq(fresh["verify"], map[string]any{"enabled": true, "keepDays": float64(30), "everyDays": float64(7)})
 }

@@ -1,12 +1,14 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
-// Every person who works on a project's memory commits to a branch of their own, named after their git user name, and
+// Every person who works on a project's memory commits to a branch of their own, named after their git user name and a short hash of their email, and
 // `git-memory sync` is what brings it together with the default branch (see command.Sync). Two people never write to
 // the same branch, so their hooks never race, and a conflict is met once, when one of them syncs, not on every commit.
 
@@ -103,17 +105,40 @@ func DefaultBranch(mem string) string {
 	return "main"
 }
 
-// UserBranch is the branch this person commits to: their normalized git user name. It is never the default branch's name
-// (a person called "main" gets main-user).
+// UserEmail is the git user email of whoever runs git-memory, looked up like UserName. "" when there is none.
+func UserEmail(mem string) string {
+	if e, ok := GitTry(mem, "config", "user.email"); ok && strings.TrimSpace(e) != "" {
+		return strings.TrimSpace(e)
+	}
+	if pr := filepath.Dir(mem); pr != "" {
+		if e, ok := GitTry(pr, "config", "user.email"); ok && strings.TrimSpace(e) != "" {
+			return strings.TrimSpace(e)
+		}
+	}
+	for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL", "EMAIL"} {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// EmailHash is the short hash (6 hex characters of the SHA-256) of an email, trimmed and lowercased. It tells apart
+// people who share a name without putting the address itself in a branch name.
+func EmailHash(email string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email))))
+	return hex.EncodeToString(sum[:])[:6]
+}
+
+// UserBranch is the branch this person commits to: their normalized git user name and a short hash of their git email,
+// <name>_<hash> ("henrique-dal-bello_3fa91c"), because two people can share a name. The hash also keeps it from ever
+// being the default branch's name.
 func UserBranch(mem string) string {
 	b := NormalizeBranch(UserName(mem))
 	if b == "" {
 		b = "user"
 	}
-	if b == DefaultBranch(mem) || b == "main" || b == "master" || b == "head" {
-		b += "-user"
-	}
-	return b
+	return b + "_" + EmailHash(UserEmail(mem))
 }
 
 // CurrentBranch is the branch checked out in the memory repository ("" when HEAD is detached).

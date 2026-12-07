@@ -12,11 +12,13 @@ import (
 )
 
 type initResult struct {
-	Written  []string
-	Mem      string
-	Branch   string // the branch the user's memory commits go to
-	MemNote  string // why the memory repository could not be created now, if it could not
-	Commands commandsResult
+	Written []string
+	Mem     string
+	// AgentLinks say what was linked into the memory root folder's agent/ folder.
+	AgentLinks []string
+	Branch     string // the branch the user's memory commits go to
+	MemNote    string // why the memory repository could not be created now, if it could not
+	Commands   commandsResult
 	// Instructions are the files that tell each agent how to read the memories; InstructionsSkipped are the user's own.
 	Instructions        []string
 	InstructionsSkipped []string
@@ -89,6 +91,9 @@ func wireProject(base core.BaseLoc, flags core.Flags, agents []agent.Agent) init
 			core.SetRootFolder(res.Mem, flags.Str("root"))
 			res.Written = append(res.Written, core.RootFile+"   (the memory root folder; commit it with the project)")
 		}
+		if core.EnsureDefaultConfig(res.Mem) { // what is missing gets its default, so the file shows every setting
+			res.Written = append(res.Written, core.RootFile+"   (the settings with their defaults; commit it with the project)")
+		}
 		core.EnsureSessionsIgnored(res.Mem)
 	}); err != nil {
 		res.MemNote = err.Error()
@@ -97,6 +102,7 @@ func wireProject(base core.BaseLoc, flags core.Flags, agents []agent.Agent) init
 	root := ""
 	if core.IsMemoryRepo(res.Mem) {
 		root = core.RootFolder(res.Mem) // fails before anything else is written if the setting is not a folder
+		res.AgentLinks, _ = linkAgentSources(res.Mem, root, base.Root, agents, false)
 	}
 
 	// Each agent writes its own hook entries, in its own file, calling the launcher the way it can (see package hook).
@@ -164,6 +170,9 @@ func AgentInit(flags core.Flags, names []string) {
 		}
 	}
 	out("\nmemory repository: " + r.Mem + "   (git-memory <git command> works on it)")
+	for _, l := range r.AgentLinks {
+		out(l)
+	}
 	if r.Branch != "" {
 		out("memory branch: " + r.Branch + "   (your commits go here; git-memory sync merges them with the team's and shares them)")
 	}
