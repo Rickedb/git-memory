@@ -48,6 +48,8 @@ curl -fsSL https://github.com/Rickedb/git-memory/releases/latest/download/instal
 & ([scriptblock]::Create((irm https://github.com/Rickedb/git-memory/releases/latest/download/install.ps1))) -Version 0.0.1 -Dir C:\tools -NoPath
 ```
 
+On Windows, `-Branch <name>` builds from that branch's source instead of installing a release (needs Go; the build is not checksum-verified), e.g. `-Branch master` while there is no release yet.
+
 Or by hand: download `git-memory_linux_amd64`, `git-memory_linux_arm64`, `git-memory_windows_amd64.exe` or `git-memory_windows_arm64.exe` from the releases page, rename it to `git-memory` (`git-memory.exe`) and put it on your `PATH`. Or build it (Go ≥ 1.22):
 
 ```bash

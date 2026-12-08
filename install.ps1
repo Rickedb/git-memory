@@ -19,6 +19,10 @@
 .PARAMETER Dir
   The folder to install into. Default: %LOCALAPPDATA%\Programs\git-memory
 
+.PARAMETER Branch
+  Build git-memory from the source of this branch (for example master) instead of installing a release. Needs Go
+  (https://go.dev/dl). There is no checksum for a build, so it is not verified. Cannot be combined with -Version.
+
 .PARAMETER NoPath
   Do not change your user PATH.
 
@@ -28,6 +32,7 @@
 param(
     [string]$Version = 'latest',
     [string]$Dir = '',
+    [string]$Branch = '',
     [switch]$NoPath
 )
 
@@ -62,6 +67,57 @@ function Assert-GmChecksum([string]$Path, [string]$SumsText, [string]$Asset) {
     if (-not $want) { throw "SHA256SUMS has no entry for $Asset" }
     $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLower()
     if ($got -ne $want) { throw "checksum mismatch for $Asset (expected $want, got $got): not installing" }
+}
+
+# What "<exe> agent version" prints, or $null when the program does not run. A freshly written .exe is often locked for a
+# moment by antivirus scanning ("Access is denied"), so a launch that fails is retried for a few seconds.
+function Get-GmVersion([string]$Exe) {
+    for ($i = 0; $i -lt 10; $i++) {
+        try {
+            $out = & $Exe agent version 2>$null
+            if ($LASTEXITCODE -eq 0 -and $out) { return "$out".Trim() }
+            return $null
+        } catch {
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    return $null
+}
+
+# Downloads the source of a branch and builds the Windows binary for this CPU into $Out. Needs Go.
+function Build-GmFromSource([string]$Branch, [string]$Arch, [string]$Work, [string]$Out) {
+    if ($Branch -notmatch '^[A-Za-z0-9._/-]+$') { throw "invalid branch name: $Branch" }
+    if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
+        throw 'Go was not found on your PATH: it is needed to build from a branch (https://go.dev/dl), or install a release without -Branch'
+    }
+    # a version-manager shim (mise, asdf) can be on the PATH and still have no Go version selected for this folder
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $goVersion = & go version 2>&1; $goOk = ($LASTEXITCODE -eq 0) } finally { $ErrorActionPreference = $saved }
+    if (-not $goOk) {
+        throw "Go is on your PATH but does not run (a version manager shim with no version set? try 'mise use -g go@1.22'): $($goVersion | Out-String)".Trim()
+    }
+    $zip = Join-Path $Work 'source.zip'
+    $url = "https://github.com/$Repo/archive/refs/heads/$Branch.zip"
+    try { Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip }
+    catch { throw "could not download $url (is there a branch with that name?): $($_.Exception.Message)" }
+    $src = Join-Path $Work 'src'
+    Expand-Archive -LiteralPath $zip -DestinationPath $src -Force
+    $root = Get-ChildItem -LiteralPath $src -Directory | Select-Object -First 1
+    if (-not $root -or -not (Test-Path -LiteralPath (Join-Path $root.FullName 'go.mod'))) { throw "the $Branch archive has no Go module" }
+
+    $envSaved = @{ CGO = $env:CGO_ENABLED; OS = $env:GOOS; ARCH = $env:GOARCH; EAP = $ErrorActionPreference }
+    $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = $Arch
+    $ErrorActionPreference = 'Continue' # Windows PowerShell 5.1 turns go's stderr output into errors otherwise
+    try {
+        # -C builds in the source folder but starts go from where the installer was run, so a per-folder Go version (mise, asdf) still applies
+        & go build -C $root.FullName -trimpath -ldflags "-s -w -X github.com/Rickedb/git-memory/internal/gm.Version=$Branch" -o $Out ./cmd/git-memory
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $envSaved.EAP
+        $env:CGO_ENABLED = $envSaved.CGO; $env:GOOS = $envSaved.OS; $env:GOARCH = $envSaved.ARCH
+    }
+    if ($code -ne 0) { throw "go build failed (exit code $code)" }
 }
 
 # Puts the file at <Dir>\git-memory.exe. A running program cannot be overwritten on Windows but it can be renamed, so an
@@ -134,6 +190,7 @@ if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) {
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $ProgressPreference = 'SilentlyContinue' # the progress bar makes Invoke-WebRequest much slower in 5.1
 
+if ($Branch -and $PSBoundParameters.ContainsKey('Version')) { throw '-Branch and -Version cannot be used together' }
 $arch = Get-GmArch
 $asset = "git-memory_windows_$arch.exe"
 if (-not $Dir) { $Dir = Join-Path $env:LOCALAPPDATA 'Programs\git-memory' }
@@ -142,23 +199,28 @@ $urlBase = if ($Version -eq 'latest') { "$Base/latest/download" } else { "$Base/
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('git-memory-install-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 try {
-    Write-Host "Downloading $asset ($Version) from $urlBase"
-    try {
-        Invoke-WebRequest -UseBasicParsing -Uri "$urlBase/$asset" -OutFile (Join-Path $tmp $asset)
-        Invoke-WebRequest -UseBasicParsing -Uri "$urlBase/SHA256SUMS" -OutFile (Join-Path $tmp 'SHA256SUMS')
-    } catch {
-        throw "could not download from $urlBase (is there a release with that version?): $($_.Exception.Message)"
+    if ($Branch) {
+        Write-Host "Building $asset from branch $Branch"
+        Build-GmFromSource $Branch $arch $tmp (Join-Path $tmp $asset)
+    } else {
+        Write-Host "Downloading $asset ($Version) from $urlBase"
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri "$urlBase/$asset" -OutFile (Join-Path $tmp $asset)
+            Invoke-WebRequest -UseBasicParsing -Uri "$urlBase/SHA256SUMS" -OutFile (Join-Path $tmp 'SHA256SUMS')
+        } catch {
+            throw "could not download from $urlBase (is there a release with that version?): $($_.Exception.Message)"
+        }
+        Assert-GmChecksum (Join-Path $tmp $asset) (Get-Content -Raw -LiteralPath (Join-Path $tmp 'SHA256SUMS')) $asset
+        Write-Host 'Checksum verified.'
     }
-    Assert-GmChecksum (Join-Path $tmp $asset) (Get-Content -Raw -LiteralPath (Join-Path $tmp 'SHA256SUMS')) $asset
-    Write-Host 'Checksum verified.'
 
     $existing = Join-Path $Dir 'git-memory.exe'
     $previous = $null
-    if (Test-Path -LiteralPath $existing) { $previous = (& $existing agent version 2>$null) }
+    if (Test-Path -LiteralPath $existing) { $previous = Get-GmVersion $existing }
 
     $final = Install-GmFile (Join-Path $tmp $asset) $Dir
-    $installed = & $final agent version
-    if ($LASTEXITCODE -ne 0 -or -not $installed) { throw 'the downloaded binary does not run on this machine' }
+    $installed = Get-GmVersion $final
+    if (-not $installed) { throw 'the downloaded binary does not run on this machine' }
     if ($previous) { Write-Host "Upgraded: $previous -> $installed ($final)" } else { Write-Host "Installed: $installed ($final)" }
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
