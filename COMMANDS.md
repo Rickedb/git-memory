@@ -53,7 +53,7 @@ git-memory 0.0.1 · git version 2.56.0
 ✓ Memory repository: /home/you/shop/.git-memory (branch main, 2 commits)
 ✓ Remote: origin → git@github.com:me/memory.git
 ✓ Uncommitted changes: none
-✓ Root folder: ./ (the repository's root; the project's .git-memory.json names another folder)
+✓ Root folder: ./ (the repository's root; the project's .git-memory.yml names another folder)
 ✓ Global folder: global (memories that apply to every project)
 ✓ Project folder: . (the project's memories: memories/, scopes/, sessions/)
 ✓ Pages: 1 memory and 1 session in this project, 0 global
@@ -242,7 +242,7 @@ git-memory agent init claude --root docs/memory # the memories live in docs/memo
 
 An agent that is not wired is not an error: `doctor` shows `· Claude Code hooks: not set up (git-memory agent init claude)` while another agent is wired. `--no-claude` and `--no-copilot`, the flags this argument replaced, are refused with a message saying so.
 
-It adds one file to your project, `.git-memory.json` (the project's settings, for you to commit): the settings it lacks are written with their defaults (`autoCommit`, `shareSessions`, `sessions`, `verify`, `briefing`), and what is there is never changed. `root` is written only with `--root`. Everything else is git-excluded or lives under `.git`. It also creates the project's `.git-memory` (git-excluded too) if there is none, and never touches one that is there, or a folder of that name that holds other files. It is safe to re-run (after upgrading, or to refresh the commands); your own hooks, settings and same-named command files are kept. Hook entries written by earlier development builds are replaced.
+It adds one file to your project, `.git-memory.yml` (the project's settings, for you to commit): the settings it lacks are written with their defaults (`autoCommit`, `shareSessions`, `sessions`, `verify`, `briefing`), and what is there is never changed. `root` is written only with `--root`. Everything else is git-excluded or lives under `.git`. It also creates the project's `.git-memory` (git-excluded too) if there is none, and never touches one that is there, or a folder of that name that holds other files. It is safe to re-run (after upgrading, or to refresh the commands); your own hooks, settings and same-named command files are kept. Hook entries written by earlier development builds are replaced.
 
 ### `git-memory agent scope [<name>|--clear]`
 
@@ -266,15 +266,15 @@ The choice is local to the checkout (`.git/git-memory/autosync.json`, never comm
 
 ### `git-memory agent verify [on|off] [--keep-days <n>] [--every-days <n>]`
 
-Shows or sets the upkeep settings (below). They are the project's: they live under `"verify"` in `.git-memory.json`, which you commit with the project, so the team shares them. `off` turns the automatic checking and removal off, `--keep-days` is how long a superseded page stays (30 by default, `0` never removes, up to 3650) and `--every-days` how often the pages are checked again (7 by default). Without arguments it shows what is set.
+Shows or sets the upkeep settings (below). They are the project's: they live under `verify:` in `.git-memory.yml`, which you commit with the project, so the team shares them. `off` turns the automatic checking and removal off, `--keep-days` is how long a superseded page stays (30 by default, `0` never removes, up to 3650) and `--every-days` how often the pages are checked again (7 by default). Without arguments it shows what is set.
 
 ### `git-memory agent sessions [share|local]`
 
-Chooses whether session pages stay on this machine or travel with the memory. `local` (the default) keeps `sessions/` out of git. `share` commits it with the memories (the pages already written are committed at once), so `git-memory sync` carries it to the remote and every machine that has the memory can list it (`git-memory list sessions`) and read a session (`git-memory session <id>`), to carry on somewhere else or to `/memory-recap` it there. The choice is the project's: it is `"shareSessions"` in `.git-memory.json`, which you commit with the project, so it applies to everyone who works on the memory. A page holds a session's prompts and replies (secrets redacted, `<private>` text left out), so everyone who can read the remote can read them. Pages already shared stay in git's history if you go back to `local`. Without arguments it shows what is set; `doctor` has a `Sessions` row when they are shared.
+Chooses whether session pages stay on this machine or travel with the memory. `local` (the default) keeps `sessions/` out of git. `share` commits it with the memories (the pages already written are committed at once), so `git-memory sync` carries it to the remote and every machine that has the memory can list it (`git-memory list sessions`) and read a session (`git-memory session <id>`), to carry on somewhere else or to `/memory-recap` it there. The choice is the project's: it is `shareSessions:` in `.git-memory.yml`, which you commit with the project, so it applies to everyone who works on the memory. A page holds a session's prompts and replies (secrets redacted, `<private>` text left out), so everyone who can read the remote can read them. Pages already shared stay in git's history if you go back to `local`. Without arguments it shows what is set; `doctor` has a `Sessions` row when they are shared.
 
 ### `git-memory agent sessions prune [--older-than <days>] [--no-recap] [--dry-run]`
 
-Housekeeping for session pages. A page older than `keepDays` (`"sessions": {"keepDays": 90}` in `.git-memory.json`, or `git-memory agent sessions --keep-days <n>`; `0` never) is replaced by a **digest** in `archive/`, with the same date folders and file name: a few lines (what the session was about, what came of it, what was not worth a memory) that stay until you remove them (`git-memory rm archive/...`). `git-memory session <id>` reads a digest, `list sessions` shows them apart, and `doctor` has an `Old sessions` row when pages are due.
+Housekeeping for session pages. A page older than `keepDays` (`sessions:` with `keepDays: 90` indented below it, in `.git-memory.yml`, or `git-memory agent sessions --keep-days <n>`; `0` never) is replaced by a **digest** in `archive/`, with the same date folders and file name: a few lines (what the session was about, what came of it, what was not worth a memory) that stay until you remove them (`git-memory rm archive/...`). `git-memory session <id>` reads a digest, `list sessions` shows them apart, and `doctor` has an `Old sessions` row when pages are due.
 
 **A recap always comes first.** The command cannot recap by itself (it needs the agent), so a page is only pruned once its digest exists, and that is written after a recap: `/memory-prune` recaps each due session like `/memory-recap` (the lasting decisions, procedures and facts become memories, after you approve them), writes each digest with `git-memory agent sessions archive <id> --summary <text>`, then prunes. Pages not recapped are listed and left alone (exit 2). `--no-recap` prunes them anyway, with a digest made from the page itself (its outcome and first prompts); `--older-than <days>` prunes by that age instead; `--dry-run` only shows what would happen. The archive follows the sessions: kept out of git unless they are shared (`git-memory agent sessions share`), in which case the prune is committed and travels with `sync`. Hooks never prune by themselves.
 
@@ -303,27 +303,29 @@ git-memory 0.0.1
 
 No config files in your project, no environment variables, no per-user settings. Like git, which is "the `.git` folder", git-memory is "the `.git-memory` folder": the one in the folder you are in is where the memory lives, and everything else follows from it. The agent hooks use the one in the project's root.
 
-The one setting is **the memory root folder**: the folder *inside* the memory repository that holds the project's memories (`memories/`, `scopes/`, `sessions/`) and `global/`. By default it is the repository's top. A memory repository whose memories live in a folder of it names that folder in `.git-memory.json`, a file at the top of the **project** (next to the `.git-memory` folder, not inside it) that is **committed with the project**, so everyone who clones the project gets the same layout:
+The settings file is **YAML**, `.git-memory.yml` (git-memory reads the simple part of YAML it needs, with no library; comments are welcome, and a command that changes a setting changes only that line, so yours stay). `git-memory agent init` writes the settings it lacks with their defaults and a comment each. The first setting is **the memory root folder**: the folder *inside* the memory repository that holds the project's memories (`memories/`, `scopes/`, `sessions/`) and `global/`. By default it is the repository's top. A memory repository whose memories live in a folder of it names that folder in `.git-memory.yml`, a file at the top of the **project** (next to the `.git-memory` folder, not inside it) that is **committed with the project**, so everyone who clones the project gets the same layout:
 
-```json
-{ "root": "docs/memory" }
+```yaml
+root: docs/memory
 ```
 
 ```bash
-git-memory agent init claude --root docs/memory    # writes the project's .git-memory.json (keeping anything else in it), then wires the project; you commit the file with the project
+git-memory agent init claude --root docs/memory    # writes the project's .git-memory.yml (keeping anything else in it), then wires the project; you commit the file with the project
 git-memory agent init claude --root .              # back to the repository's top
 ```
 
 You can also write the file by hand and commit it, which is how you change the root without `agent init`. A clone of a project that has it needs nothing else; `git-memory` never commits it for you, because it is the project's file, not the memory repository's. The value must be a folder inside the repository: no file, no `root`, `.`, `./` and an empty value mean the top, and `..`, absolute paths and `.git` are refused (`doctor` shows `✗ Root folder: …`, and `agent init` fails before writing anything). Everything follows the setting: where the hooks write sessions and memories, the `.gitignore` that keeps sessions out of git (it goes into the root folder), `list`, `promote`, `demote`, the briefing, and the paths the agents are taught. Page paths are git's own and include the folder (`docs/memory/memories/decision/rest.md`), so `show HEAD:<path>` and `grep -- <path>` work as they are. Moving the setting does not move existing pages: `git-memory mv` them. Re-run `agent init` after changing it, so the instructions file names the new folder. `doctor` shows it as the `Root folder` row.
 
-**`autoCommit`** is a second key of the same file: `{ "root": "docs/memory", "autoCommit": true }`. By default the hooks commit only the pages they write themselves (a remembered page, the memories a session leaves). With `autoCommit` on, they also commit **every change under the memory root folder** (the pages you edit by hand, `global/`, a page the agent refined) when a session starts, a turn ends or a session ends, as `memory: auto-commit N changed files`. Session pages stay out of it unless the project shares them (`git-memory agent sessions share`), and nothing outside the root folder is touched. It is off without the key; `doctor` shows an `Auto commit` row when it is on. Only the hooks commit: a change made while no agent session runs waits for the next one.
+**`autoCommit`** is a second key of the same file: `autoCommit: true`. By default the hooks commit only the pages they write themselves (a remembered page, the memories a session leaves). With `autoCommit` on, they also commit **every change under the memory root folder** (the pages you edit by hand, `global/`, a page the agent refined) when a session starts, a turn ends or a session ends, as `memory: auto-commit N changed files`. Session pages stay out of it unless the project shares them (`git-memory agent sessions share`), and nothing outside the root folder is touched. It is off without the key; `doctor` shows an `Auto commit` row when it is on. Only the hooks commit: a change made while no agent session runs waits for the next one.
 
 ## The briefing
 
-When a session starts, the agent is told what it can read. Two keys of `.git-memory.json`, the file at the top of the project, shape it, so the team shares them:
+When a session starts, the agent is told what it can read. Two keys of `.git-memory.yml`, the file at the top of the project, shape it, so the team shares them:
 
-```json
-{ "root": "docs/memory", "briefing": { "always": ["rule"], "maxChars": 4000 } }
+```yaml
+briefing:
+  always: [rule]
+  maxChars: 4000
 ```
 
 - **`always`** is a list of folders of `memories/` (a kind is one: `rule` is `memories/rule/`). Every active page in them, in the project, in the scope you work in and in `global/`, is loaded **in full** as a rule. The briefing names the files. Nothing is loaded in full until you list a folder; the old `core/` folder is no longer read (`doctor` warns when one is left: move its pages into a kind folder and list it here).
@@ -334,10 +336,13 @@ When a session starts, the agent is told what it can read. Two keys of `.git-mem
 
 ### Upkeep: the memory looks after itself
 
-A memory that stops being true does harm, so git-memory checks, retires and clears out by itself. It is on by default and the project can turn it off or tune it (`git-memory agent verify`, or by hand in `.git-memory.json`):
+A memory that stops being true does harm, so git-memory checks, retires and clears out by itself. It is on by default and the project can turn it off or tune it (`git-memory agent verify`, or by hand in `.git-memory.yml`):
 
-```json
-{ "root": "docs/memory", "verify": { "enabled": true, "keepDays": 30, "everyDays": 7 } }
+```yaml
+verify:
+  enabled: true
+  keepDays: 30
+  everyDays: 7
 ```
 
 - **Removing.** A page superseded (`status: superseded`) for more than `keepDays` days is removed at the start of a session, committed as `memory: remove N pages superseded for over 30 days`; the history keeps it (`git-memory show <commit>:<path>`). The date is `superseded_at`, or `updated` for a page retired by hand without one. `keepDays: 0` never removes.
@@ -348,7 +353,7 @@ Failures of the background check go to `.git/git-memory/errors.log`, never to th
 
 ### Scopes: the part of a project you work in
 
-Two different things are called by similar names, and they are set in different places. The **root folder** (above) is where the memories sit inside the memory repository, and it is shared: it is in the project's committed `.git-memory.json`. A **scope** is a part of a project (a module of an app: `checkout`, `search`, `mobile-app`) whose memories sit in their own folder, and **choosing the scope you work in is local**: it is a file under the project's `.git/git-memory/`, never committed, so each person and each checkout chooses theirs.
+Two different things are called by similar names, and they are set in different places. The **root folder** (above) is where the memories sit inside the memory repository, and it is shared: it is in the project's committed `.git-memory.yml`. A **scope** is a part of a project (a module of an app: `checkout`, `search`, `mobile-app`) whose memories sit in their own folder, and **choosing the scope you work in is local**: it is a file under the project's `.git/git-memory/`, never committed, so each person and each checkout chooses theirs.
 
 ```
 (the memory root folder)
@@ -524,7 +529,7 @@ It refuses while pages are uncommitted and when the memory repository has no rem
 
 **Conflicts** (the same page changed on both sides) stop the merge half way, exit code 2, listing the files and why. Settle each file (the markers include the common ancestor; `git-memory show :1:<file>`, `:2:` and `:3:` print the ancestor, yours and theirs), `git-memory add` it, then `git-memory sync --continue`; `git-memory sync --abort` puts your branch back as it was. The `/memory-sync` command does this for you: it merges what is clearly mergeable (frontmatter dates and tags, lines both sides added, the same edit made twice) and asks you only when it is in doubt (two sides contradicting each other, a deleted page the other side changed, a rule (a page of a folder listed under `briefing.always`) changed in substance by both).
 
-Use one remote per project and have everyone clone it into their copy of the project: `git-memory clone <url>`, then `git-memory agent init <agent>`. The memories are shared by everyone who works on the project; `global/` is shared by everyone who uses that repository. A memory repository holds one project: to keep several in one, give each its own root folder (`.git-memory.json`) and use scopes for their modules. Everything in the memory repository goes to whoever can read its remote, so point a shared repository at a team-only remote, and leave the remote off for notes that should stay on your machine.
+Use one remote per project and have everyone clone it into their copy of the project: `git-memory clone <url>`, then `git-memory agent init <agent>`. The memories are shared by everyone who works on the project; `global/` is shared by everyone who uses that repository. A memory repository holds one project: to keep several in one, give each its own root folder (`.git-memory.yml`) and use scopes for their modules. Everything in the memory repository goes to whoever can read its remote, so point a shared repository at a team-only remote, and leave the remote off for notes that should stay on your machine.
 
 ### Inside the agents
 

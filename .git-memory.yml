@@ -1,0 +1,32 @@
+# git-memory settings for this project. Commit this file: the whole team shares it.
+# A setting that is left out keeps its default.
+
+# the folder of the memory repository that holds the memories (memories/, scopes/, sessions/, global/); its top when left out
+root: git-memory
+
+# the hooks commit every change under the memory root folder, not only the pages they write themselves
+autoCommit: false
+
+# commit the session pages with the memories, so sync carries them to every machine (git-memory agent sessions share|local)
+shareSessions: true
+
+# housekeeping for session pages (git-memory agent sessions prune, /memory-prune)
+sessions:
+  # a session page older than this many days can be pruned into a digest in archive/; 0 never
+  keepDays: 90
+
+# the upkeep: checking pages against the code and removing the ones that were superseded (git-memory agent verify)
+verify:
+  # turn the automatic checking and removal on or off
+  enabled: true
+  # how long a superseded page stays before it is removed; 0 never removes it
+  keepDays: 30
+  # how often the pages are checked again
+  everyDays: 7
+
+# what the agent is told when a session starts
+briefing:
+  # folders of memories/ (a kind is one: rule is memories/rule/) whose pages are loaded in full, as rules; every other page is only listed
+  always: []
+  # how long the briefing may be before its list of pages is cut
+  maxChars: 6000

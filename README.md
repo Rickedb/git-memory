@@ -67,7 +67,7 @@ git-memory clone git@github.com:me/memory.git     # optional: bring an existing 
 git-memory agent init claude                      # wire this project for Claude Code (or: copilot, codex, cursor, gemini, or all; naming none is an error). Creates ./.git-memory if there is none
 ```
 
-That is the whole setup, and **it adds one file to your project, `.git-memory.json`, with the default settings (commit it)**: the hook wiring, the slash commands and the `.git-memory` folder itself are git-excluded (`.git/info/exclude`, not your `.gitignore`).
+That is the whole setup, and **it adds one file to your project, `.git-memory.yml`, with the default settings (commit it)**: the hook wiring, the slash commands and the `.git-memory` folder itself are git-excluded (`.git/info/exclude`, not your `.gitignore`).
 
 ## The memory repository
 
@@ -83,19 +83,19 @@ A plain git repository, and its location is not configurable: it is the `.git-me
     memories/<kind>/<title>.md                       read in every scope, apart from the project's own
 ```
 
-**The memory root folder.** The layout above starts at the repository's top by default. A repository that keeps its memories in a folder of it (a team repository with other things in it, say) names that folder in a small file at the top of the *project*, `.git-memory.json` (next to the `.git-memory` folder, not inside it), which you commit with the project like any other file, so everyone who clones the project gets the same layout and nobody configures anything:
+**The memory root folder.** The layout above starts at the repository's top by default. A repository that keeps its memories in a folder of it (a team repository with other things in it, say) names that folder in a small file at the top of the *project*, `.git-memory.yml` (next to the `.git-memory` folder, not inside it), which you commit with the project like any other file, so everyone who clones the project gets the same layout and nobody configures anything:
 
-```json
-{ "root": "docs/memory" }
+```yaml
+root: docs/memory
 ```
 
 ```bash
-git-memory agent init claude --root docs/memory    # writes .git-memory.json in the project, then wires it; or edit the file; commit it with the project
+git-memory agent init claude --root docs/memory    # writes .git-memory.yml in the project, then wires it; or edit the file; commit it with the project
 ```
 
-With it, the layout above starts in `docs/memory/` (`docs/memory/memories/`, `docs/memory/global/`…); there is no `projects/<name>` level, because one memory repository holds one project, and a repository that holds several gives each its own root folder (and scopes for its modules): pages, briefings, the `.gitignore` for sessions, `list`, `promote`, `doctor` and the paths the agents are taught all follow. No file, no `root`, `"."` or `""` all mean the repository's top. The value must be a folder inside the repository (no `..`, no absolute path). Page paths, in briefings and everywhere else, are the usual git ones and include the folder (`docs/memory/memories/...`).
+With it, the layout above starts in `docs/memory/` (`docs/memory/memories/`, `docs/memory/global/`…); there is no `projects/<name>` level, because one memory repository holds one project, and a repository that holds several gives each its own root folder (and scopes for its modules): pages, briefings, the `.gitignore` for sessions, `list`, `promote`, `doctor` and the paths the agents are taught all follow. No file, no `root`, `.` or an empty value all mean the repository's top. The value must be a folder inside the repository (no `..`, no absolute path). Page paths, in briefings and everywhere else, are the usual git ones and include the folder (`docs/memory/memories/...`).
 
-The same file can turn on `"autoCommit": true`: the hooks then commit every change under the memory root folder, not only the pages they write (hand edits, `global/`), when a session starts, a turn ends or a session ends.
+The same file can turn on `autoCommit: true`: the hooks then commit every change under the memory root folder, not only the pages they write (hand edits, `global/`), when a session starts, a turn ends or a session ends.
 
 **Scopes.** A project's memories can also be split into scopes, such as a module of an app: `scopes/checkout/memories/...`. Everything is in the repository, but each checkout chooses, locally, the one it works in, and reads only that scope, the project's own memories and the global ones:
 
@@ -170,7 +170,7 @@ Curating is git:
   ```
 
   (`remember to run the tests` is an instruction for the current task, not a memory.)
-- **Sessions stay local, unless you share them.** `git-memory agent sessions share` (`"shareSessions": true` in `.git-memory.json`) commits the session pages with the memories, so `git-memory sync` carries them to every machine that has the memory and `list sessions` / `session <id>` read them there; everyone who reads the remote can read them. By default the memory repository's `.gitignore` (`/sessions/`, added by `git-memory init` and `agent init`, and restored by the hooks if it goes missing) keeps session pages out of git, so they are never committed, pushed or shared. The briefing, `git-memory list sessions` and `doctor` read them from disk. Because git does not search ignored files, `git-memory grep` does not find them: use `list sessions`. A repository that already tracks session pages keeps tracking them until you `git-memory rm -r --cached sessions`.
+- **Sessions stay local, unless you share them.** `git-memory agent sessions share` (`shareSessions: true` in `.git-memory.yml`) commits the session pages with the memories, so `git-memory sync` carries them to every machine that has the memory and `list sessions` / `session <id>` read them there; everyone who reads the remote can read them. By default the memory repository's `.gitignore` (`/sessions/`, added by `git-memory init` and `agent init`, and restored by the hooks if it goes missing) keeps session pages out of git, so they are never committed, pushed or shared. The briefing, `git-memory list sessions` and `doctor` read them from disk. Because git does not search ignored files, `git-memory grep` does not find them: use `list sessions`. A repository that already tracks session pages keeps tracking them until you `git-memory rm -r --cached sessions`.
 - **Commits are scoped.** A hook commits only its own folder, so whatever else you have staged in the memory repository stays staged.
 - **Fail-open.** A hook error is logged to the project's `.git/git-memory/errors.log` and the hook exits 0; it never blocks the agent.
 

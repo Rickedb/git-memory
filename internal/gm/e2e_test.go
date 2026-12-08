@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -128,7 +129,7 @@ func (e *env) sh(dir, name string, args ...string) string {
 
 func (e *env) git(dir string, args ...string) string { e.t.Helper(); return e.sh(dir, "git", args...) }
 
-// status is the project's `git status --porcelain`, without .git-memory.json: agent init writes the project's settings
+// status is the project's `git status --porcelain`, without .git-memory.yml: agent init writes the project's settings
 // there with their defaults, for the project to commit, and that is not what these tests look for.
 func (e *env) status(dir string) string {
 	e.t.Helper()
@@ -250,21 +251,37 @@ func (e *env) read(p string) string {
 	return string(b)
 }
 
-// setBriefing writes the "briefing" settings into the project's .git-memory.json, keeping what is in it.
+// setBriefing writes the "briefing" settings into the project's .git-memory.yml, keeping the root that is in it.
 func (e *env) setBriefing(dir string, always []string, maxChars int) {
 	e.t.Helper()
-	file := filepath.Join(dir, ".git-memory.json")
-	obj := map[string]any{}
+	file := filepath.Join(dir, ".git-memory.yml")
+	var out strings.Builder
 	if b, err := os.ReadFile(file); err == nil {
-		_ = json.Unmarshal(b, &obj)
+		if cur, err := core.ParseConfig(string(b)); err == nil {
+			if root, ok := cur["root"].(string); ok {
+				out.WriteString("root: " + root + "\n")
+			}
+		}
 	}
-	b := map[string]any{"always": always}
+	quoted := make([]string, len(always))
+	for i, a := range always {
+		quoted[i] = strconv.Quote(a)
+	}
+	out.WriteString("briefing:\n  always: [" + strings.Join(quoted, ", ") + "]\n")
 	if maxChars > 0 {
-		b["maxChars"] = maxChars
+		out.WriteString("  maxChars: " + strconv.Itoa(maxChars) + "\n")
 	}
-	obj["briefing"] = b
-	out, _ := json.Marshal(obj)
-	e.write(file, string(out))
+	e.write(file, out.String())
+}
+
+// readConfig reads the project's settings file (YAML).
+func (e *env) readConfig(p string) map[string]any {
+	e.t.Helper()
+	m, err := core.ParseConfig(e.read(p))
+	if err != nil {
+		e.t.Fatalf("%s: %v", p, err)
+	}
+	return m
 }
 
 func (e *env) readJSON(p string) map[string]any {
@@ -936,7 +953,7 @@ func TestABriefingThatDoesNotFitSaysSoAndNeverCutsARule(t *testing.T) {
 	e.has(b, "Never commit or push without the user's go-ahead.", "a rule is never cut")
 	e.has(b, "The briefing was cut at its limit of 1500 characters")
 	e.match(b, `(?m)\d+ pages are not listed \(decision \d+\)`)
-	e.has(b, "review the \"briefing\" settings in .git-memory.json", "the agent is told what to ask the user")
+	e.has(b, "review the \"briefing\" settings in .git-memory.yml", "the agent is told what to ask the user")
 	e.has(b, "/memory-refine")
 	e.has(b, "- decision (30):", "the kinds and their counts are always there")
 	e.ok(strings.Index(b, "briefing was cut") > strings.Index(b, "- [decision]"), "the warning follows the cut list")

@@ -172,7 +172,7 @@ func verifyAuto(p *core.Project, due []*core.Page) int {
 
 const verifySettingUsage = `usage: git-memory agent verify [on|off] [--keep-days <n>] [--every-days <n>]
 
-Shows or sets how the memory looks after itself. The settings are the project's, in "verify" of .git-memory.json (commit it
+Shows or sets how the memory looks after itself. The settings are the project's, in "verify" of .git-memory.yml (commit it
 with the project), so the whole team shares them:
   on|off          the automatic upkeep: removing pages that were superseded long ago and, with Claude Code installed,
                   checking pages against the code in the background and superseding the ones that are no longer true.

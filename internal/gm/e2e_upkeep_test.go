@@ -101,7 +101,7 @@ func TestSupersededPagesAreRemovedAfterTheKeepDays(t *testing.T) {
 	// the settings: on, 30 days, every 7 by default; the project's file holds them
 	e.has(e.gm(dir, "agent", "verify"), "upkeep: on; superseded pages are removed after 30 days; pages are checked every 7 days")
 	e.has(e.gm(dir, "agent", "verify", "--keep-days", "3650"), "removed after 3650 days")
-	e.eq(at(e.readJSON(filepath.Join(dir, ".git-memory.json")), "verify", "keepDays"), float64(3650))
+	e.eq(at(e.readConfig(filepath.Join(dir, ".git-memory.yml")), "verify", "keepDays"), float64(3650))
 	_, errOut, code := e.gmRaw(dir, "agent", "verify", "--keep-days", "-1")
 	e.eq(code, 1)
 	e.has(errOut, "--keep-days needs")

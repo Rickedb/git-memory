@@ -406,7 +406,7 @@ func checkBriefing(p *core.Project, add func(status, label, detail string)) {
 	}
 	for _, old := range []string{p.Rel("core"), core.InRoot(p.GlobalRel(), "core")} {
 		if core.Exists(filepath.Join(p.Mem, filepath.FromSlash(old))) {
-			add("warn", "Old folder", old+"/ is no longer read: move its pages into memories/<kind>/ (list the kind under \"briefing\": {\"always\": [...]} in "+core.RootFile+" to load it in full) and remove the folder")
+			add("warn", "Old folder", old+"/ is no longer read: move its pages into memories/<kind>/ (list the kind under briefing: always: in "+core.RootFile+" to load it in full) and remove the folder")
 		}
 	}
 }

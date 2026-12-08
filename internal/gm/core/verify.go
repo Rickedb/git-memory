@@ -13,9 +13,12 @@ import (
 
 // Upkeep is the housekeeping git-memory does by itself on the memory: checking that what it remembers is still true,
 // retiring (superseding) what is not, and removing what has been retired for long enough. The settings are the
-// project's, in "verify" of its .git-memory.json, so the whole team shares them:
+// project's, in "verify" of its .git-memory.yml, so the whole team shares them:
 //
-//	{"verify": {"enabled": true, "keepDays": 30, "everyDays": 7}}
+//	verify:
+//	  enabled: true
+//	  keepDays: 30
+//	  everyDays: 7
 //
 // enabled turns the automatic checking and removal off; keepDays is how long a superseded page stays before it is
 // removed (0: never removed); everyDays is how often the pages are checked again.
@@ -64,10 +67,7 @@ func ReadVerifyConfig(mem string) VerifyConfig {
 // SetVerifyConfig writes the upkeep settings into the project's RootFile (keeping anything else in it). It does not
 // commit: the file is the project's.
 func SetVerifyConfig(mem string, cfg VerifyConfig) {
-	file := rootFilePath(mem)
-	obj := ReadJSON(file)
-	obj["verify"] = map[string]any{"enabled": cfg.Enabled, "keepDays": cfg.KeepDays, "everyDays": cfg.EveryDays}
-	WriteJSON(file, obj)
+	updateConfig(mem, set("verify.enabled", cfg.Enabled), set("verify.keepDays", cfg.KeepDays), set("verify.everyDays", cfg.EveryDays))
 }
 
 // ---- superseding and removing ------------------------------------------------------------------------------------

@@ -245,7 +245,7 @@ func TestCursorSessionUsesConversationsAndWorkspaceRoots(t *testing.T) {
 
 // ---- the memory root folder ---------------------------------------------------------------------------------------
 
-// A memory repository can keep its memories in a folder of it, named in a file at the top of the project (.git-memory.json,
+// A memory repository can keep its memories in a folder of it, named in a file at the top of the project (.git-memory.yml,
 // committed with the project, not in the memory repository); without the file, the folder is the repository's top.
 func TestMemoriesCanLiveInAFolderOfTheMemoryRepository(t *testing.T) {
 	e := newEnv(t)
@@ -254,21 +254,21 @@ func TestMemoriesCanLiveInAFolderOfTheMemoryRepository(t *testing.T) {
 	const root = "docs/memory"
 	out := e.gm(dir, "agent", "init", "claude", "--root", "./docs/memory/") // spelled loosely: it means docs/memory
 	e.has(out, "wrote .claude/settings.local.json")
-	e.has(out, "wrote .git-memory.json")
+	e.has(out, "wrote .git-memory.yml")
 
 	// the setting is a file of the project, left for the project to commit; the memory repository does not get it
-	cfg := e.readJSON(filepath.Join(dir, ".git-memory.json"))
+	cfg := e.readConfig(filepath.Join(dir, ".git-memory.yml"))
 	e.eq(cfg["root"], root)
 	e.eq(cfg["shareSessions"], false, "the other settings are written with their defaults")
-	e.ok(!e.exists(filepath.Join(e.home, ".git-memory.json")), "the memory repository got the root file")
-	e.eq(strings.TrimSpace(e.git(dir, "status", "--porcelain", "--", ".git-memory.json")), "?? .git-memory.json", "the project's file is not git-excluded")
-	e.git(dir, "add", ".git-memory.json") // the project's owner commits it with the project
+	e.ok(!e.exists(filepath.Join(e.home, ".git-memory.yml")), "the memory repository got the root file")
+	e.eq(strings.TrimSpace(e.git(dir, "status", "--porcelain", "--", ".git-memory.yml")), "?? .git-memory.yml", "the project's file is not git-excluded")
+	e.git(dir, "add", ".git-memory.yml") // the project's owner commits it with the project
 	e.git(dir, "commit", "-qm", "memory root")
 
 	rows, doc := e.doctor(dir)
 	e.eq(projectPrefix(rows["Project folder"]), root+"/")
 	e.has(rows["Global folder"], root+"/global")
-	e.has(doc, "Root folder: docs/memory (.git-memory.json)")
+	e.has(doc, "Root folder: docs/memory (.git-memory.yml)")
 
 	// the instructions name the folder in every path they teach
 	rules := e.read(filepath.Join(dir, ".claude/rules/git-memory.md"))
@@ -313,7 +313,7 @@ func TestMemoriesCanLiveInAFolderOfTheMemoryRepository(t *testing.T) {
 	e.has(e.gm(dir, "demote", filepath.Base(page)), "→ "+root+"/memories/")
 
 	// changing the root needs no init: the project's file is the setting
-	e.write(filepath.Join(dir, ".git-memory.json"), `{"root": "other"}`)
+	e.write(filepath.Join(dir, ".git-memory.yml"), "root: other\n")
 	rows, _ = e.doctor(dir)
 	e.eq(projectPrefix(rows["Project folder"]), "other/")
 }
@@ -322,13 +322,13 @@ func TestTheMemoryRootMustBeAFolderInsideTheRepository(t *testing.T) {
 	e := newEnv(t)
 	e.skipOnWindows()
 	dir := e.newRepo("badroot")
-	rootFile := filepath.Join(dir, ".git-memory.json")
+	rootFile := filepath.Join(dir, ".git-memory.yml")
 
 	// asked for on the command line: refused before anything is written
 	for _, bad := range []string{"../elsewhere", "/etc", "a/../../b", ".git/x", "C:/memory"} {
 		_, errOut, code := e.gmRaw(dir, "agent", "init", "claude", "--root", bad)
 		e.eq(code, 1, bad)
-		e.has(errOut, `"root" in .git-memory.json must be a folder inside the memory repository`, bad)
+		e.has(errOut, `"root" in .git-memory.yml must be a folder inside the memory repository`, bad)
 		e.ok(!e.exists(filepath.Join(dir, ".claude")) && !e.exists(rootFile), "wrote something although the root is "+bad)
 	}
 	_, errOut, code := e.gmRaw(dir, "agent", "init", "claude", "--root")
@@ -336,18 +336,18 @@ func TestTheMemoryRootMustBeAFolderInsideTheRepository(t *testing.T) {
 	e.has(errOut, "--root needs a folder")
 
 	// written by hand into the file: doctor says so, and so does anything that would write
-	e.write(rootFile, `{"root": "../elsewhere"}`)
+	e.write(rootFile, "root: ../elsewhere\n")
 	_, doc := e.doctor(dir)
-	e.has(doc, `✗ Root folder: "root" in .git-memory.json must be a folder inside the memory repository`)
+	e.has(doc, `✗ Root folder: "root" in .git-memory.yml must be a folder inside the memory repository`)
 	_, errOut, code = e.gmRaw(dir, "agent", "init", "claude")
 	e.eq(code, 1)
 	e.ok(!e.exists(filepath.Join(dir, ".claude")), "wired the project although the root is outside the repository")
-	e.write(rootFile, `{"root": `)
+	e.write(rootFile, "root: [docs\n")
 	_, doc = e.doctor(dir)
-	e.has(doc, "✗ Root folder: .git-memory.json is not valid JSON")
+	e.has(doc, "✗ Root folder: .git-memory.yml: line 1: a [list] must close on the same line")
 
 	// the top, however it is spelled, and no file at all
-	for _, same := range []string{`{"root": "."}`, `{"root": "./"}`, `{"root": ""}`, `{}`} {
+	for _, same := range []string{"root: .\n", "root: ./\n", `root: ""` + "\n", "# nothing set\n"} {
 		e.write(rootFile, same)
 		rows, _ := e.doctor(dir)
 		e.has(rows["Root folder"], "./", same)
@@ -359,7 +359,7 @@ func TestTheMemoryRootMustBeAFolderInsideTheRepository(t *testing.T) {
 	e.lacks(e.read(filepath.Join(dir, ".claude/rules/git-memory.md")), "The memory root of this repository")
 
 	// the file is edited by hand and committed, and a root that is not there yet is made with the first memory
-	e.write(rootFile, `{"root": "team/ai", "other": 1}`)
+	e.write(rootFile, "root: team/ai\nother: 1\n")
 	rows, _ := e.doctor(dir)
 	e.has(rows["Root folder"], "team/ai (empty or not there yet")
 	e.hook(dir, "claude", "UserPromptSubmit", map[string]any{"session_id": "later1", "prompt": "decision: use the team folder"})
@@ -368,12 +368,12 @@ func TestTheMemoryRootMustBeAFolderInsideTheRepository(t *testing.T) {
 
 	// --root keeps what else the file has
 	e.gm(dir, "agent", "init", "claude", "--root", "docs/x")
-	cfg := e.readJSON(rootFile)
+	cfg := e.readConfig(rootFile)
 	e.eq(cfg["root"], "docs/x")
 	e.eq(cfg["other"], float64(1), "what the file has is kept")
 	e.eq(cfg["autoCommit"], false)
 	e.gm(dir, "agent", "init", "claude", "--root", ".")
-	e.eq(at(e.readJSON(rootFile), "root"), ".")
+	e.eq(at(e.readConfig(rootFile), "root"), ".")
 }
 
 // ---- scopes: the part of a project a user works in ----------------------------------------------------------------
@@ -577,9 +577,9 @@ func TestAFailedInitDoesNotBlockAgentInit(t *testing.T) {
 	e.ok(code != 0, "git init accepted --root")
 	e.has(errOut, "unknown option")
 	out := e.gm(dir, "agent", "init", "claude", "--root", "docs/memory")
-	e.has(out, "wrote .git-memory.json")
+	e.has(out, "wrote .git-memory.yml")
 	e.ok(e.exists(filepath.Join(dir, ".git-memory", ".git")), "the memory repository was not created")
-	e.eq(at(e.readJSON(filepath.Join(dir, ".git-memory.json")), "root"), "docs/memory")
+	e.eq(at(e.readConfig(filepath.Join(dir, ".git-memory.yml")), "root"), "docs/memory")
 
 	// somebody's own files in that folder are still not touched
 	own := e.newRepoNoMemory("own-folder")
@@ -619,12 +619,12 @@ func TestAgentInitNeedsAGitRepositoryButNoCommit(t *testing.T) {
 	_, errOut, code := e.gmRaw(dir, "agent", "init", "claude", "--root", "test1")
 	e.eq(code, 1)
 	e.has(errOut, "is not inside a git repository", "Run `git init` there first; no commit is needed")
-	e.ok(!e.exists(filepath.Join(dir, ".claude")) && !e.exists(filepath.Join(dir, ".git-memory.json")), "wrote something before failing")
+	e.ok(!e.exists(filepath.Join(dir, ".claude")) && !e.exists(filepath.Join(dir, ".git-memory.yml")), "wrote something before failing")
 
 	e.git(dir, "init", "-q", "-b", "main") // a repository with no commit yet is enough
 	out := e.gm(dir, "agent", "init", "claude", "--root", "test1")
 	e.has(out, "wrote .claude/settings.local.json")
-	e.eq(at(e.readJSON(filepath.Join(dir, ".git-memory.json")), "root"), "test1")
+	e.eq(at(e.readConfig(filepath.Join(dir, ".git-memory.yml")), "root"), "test1")
 }
 
 // Asked to write into a scope the checkout is not in, the agent switches to it for that request and puts the checkout
@@ -662,7 +662,7 @@ func TestWritingCommandsSwitchScopeForOneRequestAndGoBack(t *testing.T) {
 	e.ok(!e.exists(scope), "the scope was not cleared")
 }
 
-// "autoCommit": true in the project's .git-memory.json makes the hooks commit every change under the memory root folder,
+// "autoCommit": true in the project's .git-memory.yml makes the hooks commit every change under the memory root folder,
 // not only the pages they write themselves; without it a hand-written page stays uncommitted.
 func TestAutoCommitCommitsEveryChangeUnderTheMemory(t *testing.T) {
 	e := newEnv(t)
@@ -680,9 +680,9 @@ func TestAutoCommitCommitsEveryChangeUnderTheMemory(t *testing.T) {
 	_ = rows
 
 	// on: it is committed, whatever wrote it, when a turn or a session ends
-	e.write(filepath.Join(dir, ".git-memory.json"), `{"autoCommit": true}`)
+	e.write(filepath.Join(dir, ".git-memory.yml"), "autoCommit: true\n")
 	_, doc = e.doctor(dir)
-	e.has(doc, "✓ Auto commit: on (.git-memory.json)")
+	e.has(doc, "✓ Auto commit: on (.git-memory.yml)")
 	e.hook(dir, "claude", "Stop", map[string]any{"session_id": "ac0", "last_assistant_message": "Done."})
 	e.eq(e.gm(dir, "status", "--porcelain"), "", "the change was not committed")
 	e.has(e.gm(dir, "log", "-1", "--format=%s"), "memory: auto-commit 1 changed file")
@@ -703,9 +703,9 @@ func TestAutoCommitCommitsEveryChangeUnderTheMemory(t *testing.T) {
 	e.lacks(e.gm(dir, "ls-files"), "sessions/")
 
 	// a value that is not a boolean is refused like any other bad setting
-	e.write(filepath.Join(dir, ".git-memory.json"), `{"autoCommit": "yes"}`)
+	e.write(filepath.Join(dir, ".git-memory.yml"), `autoCommit: "yes"`+"\n")
 	_, doc = e.doctor(dir)
-	e.has(doc, ".git-memory.json is not valid JSON")
+	e.has(doc, ".git-memory.yml has a setting of the wrong kind")
 }
 
 // A project can add kinds of memory next to decision, procedure, fact and note: a name and a description. The description
@@ -789,15 +789,15 @@ func TestAProjectCanAddItsOwnKindsOfMemory(t *testing.T) {
 	e.has(e.read(filepath.Join(dir, ".claude/skills/memory-remember/SKILL.md")), "list kinds")
 }
 
-// agent init writes the settings that are missing from .git-memory.json with their defaults, and never touches the ones set
+// agent init writes the settings that are missing from .git-memory.yml with their defaults, and never touches the ones set
 func TestAgentInitFillsInOnlyTheMissingSettings(t *testing.T) {
 	e := newEnv(t)
 	e.skipOnWindows()
 	dir := e.newRepoNoMemory("defaults")
-	file := filepath.Join(dir, ".git-memory.json")
-	e.write(file, `{"root": "docs/mem", "shareSessions": true, "verify": {"keepDays": 5}, "briefing": {"always": ["rule"]}}`)
+	file := filepath.Join(dir, ".git-memory.yml")
+	e.write(file, "root: docs/mem\nshareSessions: true\nverify:\n  keepDays: 5\nbriefing:\n  always: [rule]\n")
 	e.agentInit(dir, "claude")
-	cfg := e.readJSON(file)
+	cfg := e.readConfig(file)
 	e.eq(cfg["root"], "docs/mem")
 	e.eq(cfg["shareSessions"], true, "a setting that is there is kept")
 	e.eq(cfg["autoCommit"], false, "a missing one gets its default")
@@ -811,8 +811,40 @@ func TestAgentInitFillsInOnlyTheMissingSettings(t *testing.T) {
 	// a project with no file gets all of them, and "root" is not one of them
 	other := e.newRepoNoMemory("defaults2")
 	e.agentInit(other, "claude")
-	fresh := e.readJSON(filepath.Join(other, ".git-memory.json"))
+	fresh := e.readConfig(filepath.Join(other, ".git-memory.yml"))
 	_, hasRoot := fresh["root"]
 	e.ok(!hasRoot, "root is only written when it is chosen")
 	e.eq(fresh["verify"], map[string]any{"enabled": true, "keepDays": float64(30), "everyDays": float64(7)})
+}
+
+// the settings file is YAML, written with a comment for each setting, and changed in place so the user's own stay
+func TestTheSettingsFileIsYAMLAndKeepsTheUsersComments(t *testing.T) {
+	e := newEnv(t)
+	e.skipOnWindows()
+	dir := e.newRepoNoMemory("yaml")
+	file := filepath.Join(dir, ".git-memory.yml")
+	e.agentInit(dir, "claude")
+	text := e.read(file)
+	e.has(text, "# git-memory settings for this project. Commit this file")
+	e.has(text, "# a session page older than this many days can be pruned into a digest in archive/; 0 never\n  keepDays: 90")
+	e.has(text, "verify:\n  # turn the automatic checking and removal on or off\n  enabled: true")
+
+	// the user edits it and adds their own comments; the commands change one value and leave the rest alone
+	edited := strings.Replace(text, "keepDays: 90", "keepDays: 90   # we keep a quarter", 1) + "\n# a note from the team\n"
+	e.write(file, edited)
+	e.has(e.gm(dir, "agent", "sessions", "--keep-days", "120"), "session pages older than 120 days")
+	e.has(e.read(file), "keepDays: 120   # we keep a quarter")
+	e.has(e.read(file), "# a note from the team")
+	e.gm(dir, "agent", "sessions", "share")
+	e.has(e.read(file), "shareSessions: true")
+	e.gm(dir, "agent", "verify", "--keep-days", "5", "off")
+	got := e.read(file)
+	e.has(got, "  enabled: false")
+	e.has(got, "  keepDays: 5\n")
+	e.eq(e.readConfig(file)["sessions"], map[string]any{"keepDays": float64(120)})
+
+	// a mistake in the file is told with its line
+	e.write(file, "root: docs/memory\nverify:\n\tenabled: false\n")
+	_, doc := e.doctor(dir)
+	e.has(doc, "line 3 is indented with a tab")
 }

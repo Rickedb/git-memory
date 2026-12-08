@@ -79,11 +79,11 @@ git-memory keeps eleven words for itself, all unknown to git:
                              agent; naming none is an error): creates its .git-memory (if missing), and for each agent its hooks (session
                              capture, briefing, recall), slash commands and instructions file. --root names
                              the folder of the memory repository that holds the memories (written to the
-                             project's .git-memory.json, which you commit with the project; default: the
+                             project's .git-memory.yml, which you commit with the project; default: the
                              repository's top). --scope chooses the scope
                              (a part of the project, e.g. a module) this checkout reads and writes: the others
                              stay in the repository, unread (local to the checkout, never committed).
-                             Adds nothing to the project's tracked files but .git-memory.json: it gets the settings it lacks, with their defaults (and the root when --root is given).
+                             Adds nothing to the project's tracked files but .git-memory.yml: it gets the settings it lacks, with their defaults (and the root when --root is given).
   git-memory agent scope [<name>|--clear]
                              choose the scope (a part of the project, e.g. a module) this checkout works in, or
                              show it. Only its memories, the project's and the global ones are read; the others
@@ -99,13 +99,13 @@ git-memory keeps eleven words for itself, all unknown to git:
                              Local to this checkout; pull is the default, off
                              shows a reminder at the end of a turn that changed the memory.
   git-memory agent verify [on|off] [--keep-days <n>] [--every-days <n>]
-                             turn the automatic upkeep on or off for the project (.git-memory.json, committed with it)
+                             turn the automatic upkeep on or off for the project (.git-memory.yml, committed with it)
                              and set how long a superseded page stays (30 days) and how often pages are checked (7).
   git-memory agent sessions [share|local]
                              keep the session pages out of git (local, the default) or commit them with the memories
                              (share) so git-memory sync carries them to every machine that has the memory, where
                              list sessions shows them and session <id> reads them. The choice is the project's
-                             (.git-memory.json, committed with it): everyone who reads the remote can read the pages.
+                             (.git-memory.yml, committed with it): everyone who reads the remote can read the pages.
   git-memory agent sessions prune [--older-than <days>] [--no-recap] [--dry-run]
                              housekeeping: replace session pages older than sessions.keepDays (90) by a short digest in
                              archive/. A recap always comes first (/memory-prune does it: what lasts becomes memories,
@@ -117,7 +117,7 @@ git-memory keeps eleven words for itself, all unknown to git:
   git-memory agent version
 
 Layout inside the memory repository:  {memories,core,sessions,scopes/<scope>/memories}/   global/{memories}/
-  (at its top, or inside the folder named by "root" in the project's .git-memory.json)
+  (at its top, or inside the folder named by "root" in the project's .git-memory.yml)
 There is nothing to configure: the .git-memory folder you are in is the setting, as .git is for git.
 `
 

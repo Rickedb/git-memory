@@ -74,12 +74,12 @@ func ScopeOf(pagePath string) string {
 	return ""
 }
 
-// RootFile is the file, at the top of the project (next to the .git-memory folder, and committed with the project), that
-// names the folder of the memory repository that holds the memories (memories/, scopes/, sessions/, global/): for a memory repository whose memories live in
-// a folder of it (docs/memory) instead of at its top. It is `{"root": "docs/memory"}`; without the file (or without
-// "root") the root folder is the repository's top. It belongs to the project, not to the memory repository, so everyone
-// who clones the project gets the same layout.
-const RootFile = ".git-memory.json"
+// RootFile is the project's settings file, at the top of the project (next to the .git-memory folder, and committed with
+// the project): YAML (see config_yaml.go). Its "root" names the folder of the memory repository that holds the memories
+// (memories/, scopes/, sessions/, global/), for a memory repository whose memories live in a folder of it (docs/memory)
+// instead of at its top; without the file (or without "root") the root folder is the repository's top. It belongs to the
+// project, not to the memory repository, so everyone who clones the project gets the same layout and the same settings.
+const RootFile = ".git-memory.yml"
 
 // NormalizeRoot turns what the user wrote into a folder relative to the repository's root, slash-separated, "" for the
 // root itself. It fails for anything that is not a folder inside the repository.
@@ -98,9 +98,6 @@ func NormalizeRoot(v string) string {
 	return c
 }
 
-// rootFilePath is where the project keeps RootFile: the folder that holds the memory repository.
-func rootFilePath(mem string) string { return filepath.Join(filepath.Dir(mem), RootFile) }
-
 // fileConfig is what the project's RootFile says.
 type fileConfig struct {
 	Root          string        `json:"root"`
@@ -117,12 +114,13 @@ func readFileConfig(mem string) fileConfig {
 	if !IsMemoryRepo(mem) {
 		return cfg
 	}
-	b, err := os.ReadFile(rootFilePath(mem))
+	obj, err := readConfigObj(mem)
 	if err != nil {
-		return cfg
+		Fail("%v (it should read like: root: docs/memory)", err)
 	}
-	if json.Unmarshal(b, &cfg) != nil {
-		Fail(`%s is not valid JSON: it should read {"root": "docs/memory", "autoCommit": true}`, RootFile)
+	b, _ := json.Marshal(obj)
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		Fail("%s has a setting of the wrong kind: %v", RootFile, err)
 	}
 	return cfg
 }
@@ -139,21 +137,18 @@ func AutoCommitSetting(mem string) bool { return readFileConfig(mem).AutoCommit 
 // out of git as a local record. Off when the file or the key is not there. Unlike the other settings it is also read
 // before the memory repository exists, because `git-memory init` writes the .gitignore from it.
 func ShareSessionsSetting(mem string) bool {
-	b, err := os.ReadFile(rootFilePath(mem))
+	obj, err := readConfigObj(mem)
 	if err != nil {
 		return false
 	}
-	var cfg fileConfig
-	return json.Unmarshal(b, &cfg) == nil && cfg.ShareSessions
+	v, _ := obj["shareSessions"].(bool)
+	return v
 }
 
 // SetShareSessions writes "shareSessions" into the project's RootFile (keeping anything else in it). It does not commit:
 // the file is the project's.
 func SetShareSessions(mem string, share bool) {
-	file := rootFilePath(mem)
-	obj := ReadJSON(file)
-	obj["shareSessions"] = share
-	WriteJSON(file, obj)
+	updateConfig(mem, set("shareSessions", share))
 }
 
 // AutoCommit commits whatever changed under the memory root folder when the project asks for it (see AutoCommitSetting),
@@ -184,46 +179,7 @@ func SetRootFolder(mem, folder string) {
 	if root == "" {
 		root = "."
 	}
-	file := rootFilePath(mem)
-	cfg := ReadJSON(file)
-	cfg["root"] = root
-	WriteJSON(file, cfg)
-}
-
-// EnsureDefaultConfig writes the settings that are missing from the project's RootFile with their default values, so
-// the file shows everything that can be set. What is there is never changed, and "root" is left to SetRootFolder. It
-// reports whether it wrote the file. It does not commit: the file is the project's.
-func EnsureDefaultConfig(mem string) bool {
-	file := rootFilePath(mem)
-	obj := ReadJSON(file)
-	changed := false
-	setDefault := func(m Obj, k string, v any) {
-		if _, ok := m[k]; !ok {
-			m[k], changed = v, true
-		}
-	}
-	section := func(k string, defaults map[string]any) {
-		cur, ok := obj[k].(map[string]any)
-		if !ok {
-			if _, exists := obj[k]; exists {
-				return // not an object: the user's, left as it is
-			}
-			cur = map[string]any{}
-			obj[k], changed = cur, true
-		}
-		for dk, dv := range defaults {
-			setDefault(cur, dk, dv)
-		}
-	}
-	setDefault(obj, "autoCommit", false)
-	setDefault(obj, "shareSessions", false)
-	section("sessions", map[string]any{"keepDays": DefaultSessionKeepDays})
-	section("verify", map[string]any{"enabled": true, "keepDays": DefaultKeepDays, "everyDays": DefaultEveryDays})
-	section("briefing", map[string]any{"always": []any{}, "maxChars": DefaultBriefingMaxChars})
-	if changed {
-		WriteJSON(file, obj)
-	}
-	return changed
+	updateConfig(mem, set("root", root))
 }
 
 // InRoot is a path inside the memory root folder, relative to the repository's top: InRoot("docs/memory", "global") is

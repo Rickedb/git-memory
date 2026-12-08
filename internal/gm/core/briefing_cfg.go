@@ -8,7 +8,9 @@ import (
 // The briefing is what the agent is told when a session starts. Two settings of the project's RootFile shape it, so the
 // whole team shares them:
 //
-//	{"briefing": {"always": ["rule"], "maxChars": 4000}}
+//	briefing:
+//	  always: [rule]
+//	  maxChars: 4000
 //
 // always lists folders of memories/ (a kind is one: "rule" is memories/rule/) whose pages are loaded in full, as rules;
 // every other page is listed in brief (its title and where to read it). maxChars is how long the briefing may be before

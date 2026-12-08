@@ -20,7 +20,7 @@ Bring your memory branch together with the team's and share it. Each person comm
    - **Ask the user instead** (with both versions quoted, and what you would do) when:
      - a decision, procedure or fact is contradicted: the two sides cannot both be true;
      - one side deleted a page the other changed;
-     - a rule (a page of a folder listed under `briefing.always` in `.git-memory.json`) changed in substance on both sides;
+     - a rule (a page of a folder listed under `briefing.always` in `.git-memory.yml`) changed in substance on both sides;
      - you cannot tell what a side meant, or settling it would mean dropping information.
    Never settle a file by taking one whole side (`checkout --ours/--theirs`) just to make it go away, and never leave conflict markers in a page.
    Write the resolved file, then `{GM} add <file>`. Settle every file you are sure of before asking about the rest, and ask all the doubts in one message.

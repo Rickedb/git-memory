@@ -11,9 +11,10 @@ import (
 // Session pages pile up, so the project can prune them: a page older than keepDays is replaced by a digest in the archive/
 // folder (the same date folders and file name), a short page kept until someone removes it. Pruning always recaps first
 // (/memory-prune: the lasting facts become memories, what is not worth a memory is said in the digest) unless the user
-// asks for none, in which case the digest is made from the page itself. The setting is the project's, in .git-memory.json:
+// asks for none, in which case the digest is made from the page itself. The setting is the project's, in .git-memory.yml:
 //
-//	{"sessions": {"keepDays": 90}}
+//	sessions:
+//	  keepDays: 90
 //
 // The archive follows the sessions: it is kept out of git too unless the project shares its sessions.
 
@@ -39,15 +40,7 @@ func SessionKeepDays(mem string) int {
 
 // SetSessionKeepDays writes "sessions.keepDays" into the project's RootFile (keeping anything else in it).
 func SetSessionKeepDays(mem string, days int) {
-	file := rootFilePath(mem)
-	obj := ReadJSON(file)
-	sec, _ := obj["sessions"].(map[string]any)
-	if sec == nil {
-		sec = map[string]any{}
-	}
-	sec["keepDays"] = days
-	obj["sessions"] = sec
-	WriteJSON(file, obj)
+	updateConfig(mem, set("sessions.keepDays", days))
 }
 
 // ArchiveRel is where the digest of a session page goes: sessions/2026/12/x.md becomes archive/2026/12/x.md.

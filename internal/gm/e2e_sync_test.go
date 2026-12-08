@@ -388,7 +388,7 @@ func TestSharedSessionsTravelToOtherMachines(t *testing.T) {
 
 	// switching shares the pages already written and keeps writing the next ones into git
 	e.has(e.sh(a, binPath, "agent", "sessions", "share"), "sessions: shared")
-	e.has(e.read(filepath.Join(a, core.RootFile)), `"shareSessions": true`)
+	e.has(e.read(filepath.Join(a, core.RootFile)), `shareSessions: true`)
 	e.lacks(e.read(filepath.Join(aliceMem, ".gitignore")), "/sessions/")
 	e.has(e.read(filepath.Join(aliceMem, ".gitignore")), "/agent/", "the agent links stay local")
 	e.has(e.tracked(a), "claude-loc1loc1")

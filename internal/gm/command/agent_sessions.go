@@ -21,12 +21,12 @@ with the memory:
   share  sessions/ is committed with the memories, so git-memory sync carries it to the remote and every machine (yours or
          a teammate's) that has the memory can list it (git-memory list sessions) and read it (git-memory session <id>),
          for instance to carry on in another place or to /memory-recap it there.
-The choice is the project's, in "shareSessions" of .git-memory.json (commit it with the project), so it applies to
+The choice is the project's, in "shareSessions" of .git-memory.yml (commit it with the project), so it applies to
 everyone who works on the memory: a page holds the prompts and replies of a session (secrets are redacted, <private>
 text is left out), and everyone who can read the remote can read them. Pages already shared stay in git's history if you
 go back to local. Without arguments it shows what is set.
 
-Housekeeping: a session page older than keepDays (90 by default, "sessions.keepDays" of .git-memory.json; 0 never) can be
+Housekeeping: a session page older than keepDays (90 by default, "sessions.keepDays" of .git-memory.yml; 0 never) can be
 pruned. Pruning replaces the page by a digest in archive/ (the same date folders and name): a few lines kept until you
 remove them (git-memory rm archive/...). The archive follows the sessions: local unless they are shared.
   prune     recaps first, always: a page is only pruned once its session was recapped (its digest exists, written by
