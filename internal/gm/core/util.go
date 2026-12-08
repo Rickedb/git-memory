@@ -113,6 +113,7 @@ type gitCmd struct {
 func runGit(c gitCmd, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = c.Cwd
+	hideWindow(cmd)
 	cmd.Env = os.Environ()
 	for k, v := range c.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
