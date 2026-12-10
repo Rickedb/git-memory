@@ -75,7 +75,7 @@ func sharedNote(file string) string {
 	if err != nil {
 		panic("git-memory: " + err.Error())
 	}
-	return strings.TrimSpace(string(b))
+	return strings.TrimSpace(strings.ReplaceAll(string(b), "\r\n", "\n"))
 }
 
 // loadCommands reads the command files. A file that is missing, malformed or not listed in commandOrder is a bug of the
@@ -96,7 +96,8 @@ func loadCommands() []commandDef {
 		if err != nil {
 			panic("git-memory: " + err.Error())
 		}
-		head, body, ok := strings.Cut(strings.TrimPrefix(string(text), "---\n"), "\n---\n")
+		// a checkout on Windows may have turned the line endings into CRLF: the files are parsed as LF
+		head, body, ok := strings.Cut(strings.TrimPrefix(strings.ReplaceAll(string(text), "\r\n", "\n"), "---\n"), "\n---\n")
 		if !ok {
 			panic("git-memory: skills/" + name + ".md has no frontmatter")
 		}

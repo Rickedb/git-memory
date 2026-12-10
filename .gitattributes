@@ -1,0 +1,4 @@
+# Files git-memory embeds or runs are read as LF on every machine, also in a Windows checkout.
+skills/*.md text eol=lf
+test/container/*.sh text eol=lf
+install.sh text eol=lf

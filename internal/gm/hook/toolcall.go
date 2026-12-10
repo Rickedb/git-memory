@@ -20,6 +20,11 @@ func relFile(root string, p any) string {
 		return ""
 	}
 	abs := s
+	// a path that starts at a root (/etc/passwd) is not inside the project, also on Windows, where it has no drive and
+	// filepath.IsAbs says it is relative
+	if (strings.HasPrefix(s, "/") || strings.HasPrefix(s, `\`)) && !filepath.IsAbs(s) {
+		return ""
+	}
 	if !filepath.IsAbs(s) {
 		abs = filepath.Join(root, s)
 	}
