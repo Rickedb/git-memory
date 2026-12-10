@@ -15,7 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macOS is left out for now: there is no macOS build in the releases yet either.
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     # The Windows binary has not been run on Windows yet (some e2e tests skip there). Until a green run says otherwise,
     # a failure on Windows is reported but does not block a release.
